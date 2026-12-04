@@ -1,0 +1,185 @@
+// Full-window picture viewer: double-click a picture pin (or Enter) to look at it inside the app.
+// Wheel / pinch zoom, drag to pan, double-click toggles fit / 100 %, arrow keys go through the
+// board's pictures, Esc or a click on the backdrop closes it.
+
+import { esc, h } from "./ui";
+
+export interface Picture {
+  id: string;
+  src: string;
+  title: string;
+}
+
+let root: HTMLElement | null = null;
+let closeFn: (() => void) | null = null;
+
+export const viewerOpen = () => !!root;
+export const closeViewer = () => closeFn?.();
+
+export function openViewer(pics: Picture[], start: number, onExternal: (id: string) => void, onClose?: (id: string) => void) {
+  closeViewer();
+  if (!pics.length) return;
+  let i = Math.max(0, Math.min(start, pics.length - 1));
+  // View: scale and offset of the picture relative to "fit in the window, centred".
+  let z = 1, x = 0, y = 0;
+  const canFull = !!document.fullscreenEnabled;
+
+  const el = h("div", { id: "viewer", role: "dialog", "aria-modal": "true", "aria-label": "Picture" });
+  el.innerHTML = `
+    <div class="v-stage"><img alt="" draggable="false" /></div>
+    <div class="v-bar hud">
+      <button data-prev title="Previous picture (←)" aria-label="Previous picture">‹</button>
+      <span class="v-title"></span>
+      <button data-next title="Next picture (→)" aria-label="Next picture">›</button>
+      <button data-zoom title="Fit / 100 % (double-click)">Fit</button>
+      ${canFull ? `<button data-full title="Fullscreen (F11)" aria-label="Fullscreen">⛶</button>` : ""}
+      <button data-ext title="Open in the default picture app">Open in app</button>
+      <button data-x title="Close (Esc)" aria-label="Close">✕</button>
+    </div>`;
+  const stage = el.querySelector<HTMLElement>(".v-stage")!;
+  const img = el.querySelector("img")!;
+  document.body.append(el);
+  root = el;
+
+  /** "Fit": as big as the window allows, small pictures scaled up too. */
+  const size = () => {
+    if (!img.naturalWidth) return;
+    const r = stage.getBoundingClientRect(), cs = getComputedStyle(stage);
+    const w = r.width - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+    const hgt = r.height - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom);
+    const k = Math.min(w / img.naturalWidth, hgt / img.naturalHeight);
+    img.style.width = `${Math.round(img.naturalWidth * k)}px`;
+    img.style.height = `${Math.round(img.naturalHeight * k)}px`;
+  };
+  addEventListener("resize", size);
+  const apply = () => {
+    img.style.transform = `translate(${x}px, ${y}px) scale(${z})`;
+    el.querySelector<HTMLElement>("[data-zoom]")!.textContent = z === 1 ? "Fit" : `${Math.round(z * fitScale() * 100)} %`;
+  };
+  /** How much the browser scaled the picture down (or up) to fit it in. */
+  const fitScale = () => (img.naturalWidth ? img.clientWidth / img.naturalWidth : 1);
+  const show = (n: number) => {
+    i = (n + pics.length) % pics.length;
+    z = 1;
+    x = y = 0;
+    img.src = pics[i].src;
+    img.alt = pics[i].title;
+    el.querySelector(".v-title")!.innerHTML = `${esc(pics[i].title)} <small>${i + 1} / ${pics.length}</small>`;
+    el.querySelectorAll<HTMLElement>("[data-prev], [data-next]").forEach((b) => (b.hidden = pics.length < 2));
+    apply();
+  };
+  const zoomAt = (cx: number, cy: number, nz: number) => {
+    nz = Math.min(12, Math.max(1, nz));
+    const r = stage.getBoundingClientRect();
+    const ox = cx - r.left - r.width / 2, oy = cy - r.top - r.height / 2;
+    x = ox - ((ox - x) * nz) / z;
+    y = oy - ((oy - y) * nz) / z;
+    z = nz;
+    if (z === 1) x = y = 0;
+    apply();
+  };
+  const toggleZoom = (cx = innerWidth / 2, cy = innerHeight / 2) => zoomAt(cx, cy, z === 1 ? Math.max(1.0001, 1 / fitScale()) : 1);
+
+  const close = () => {
+    if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+    document.removeEventListener("keydown", onKey, true);
+    removeEventListener("resize", size);
+    el.remove();
+    root = null;
+    closeFn = null;
+    onClose?.(pics[i].id);
+  };
+  closeFn = close;
+
+  // Keys go to the viewer only while it's open.
+  const onKey = (e: KeyboardEvent) => {
+    e.stopImmediatePropagation();
+    const k = e.key;
+    if (k === "Escape") close();
+    else if (k === "ArrowLeft" || k === "PageUp") show(i - 1);
+    else if (k === "ArrowRight" || k === "PageDown" || k === " ") show(i + 1);
+    else if (k === "Home") show(0);
+    else if (k === "End") show(pics.length - 1);
+    else if (k === "+" || k === "=") zoomAt(innerWidth / 2, innerHeight / 2, z * 1.25);
+    else if (k === "-") zoomAt(innerWidth / 2, innerHeight / 2, z / 1.25);
+    else if (k === "0" || k === "Enter") toggleZoom();
+    else if (k === "F11" && canFull) fullscreen();
+    else return;
+    e.preventDefault();
+  };
+  document.addEventListener("keydown", onKey, true);
+
+  const fullscreen = () => {
+    if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+    else el.requestFullscreen().catch(() => {});
+  };
+
+  el.querySelector("[data-prev]")!.addEventListener("click", () => show(i - 1));
+  el.querySelector("[data-next]")!.addEventListener("click", () => show(i + 1));
+  el.querySelector("[data-zoom]")!.addEventListener("click", () => toggleZoom());
+  el.querySelector("[data-full]")?.addEventListener("click", fullscreen);
+  el.querySelector("[data-ext]")!.addEventListener("click", () => onExternal(pics[i].id));
+  el.querySelector("[data-x]")!.addEventListener("click", close);
+
+  // Wheel zoom; drag to pan; pinch on touch screens; a click on the backdrop closes.
+  stage.addEventListener("wheel", (e) => {
+    e.preventDefault();
+    const d = e.deltaMode === 1 ? e.deltaY * 33 : e.deltaY;
+    zoomAt(e.clientX, e.clientY, z * Math.exp(-d * 0.002));
+  }, { passive: false });
+  const pts = new Map<number, { x: number; y: number }>();
+  let pan: { sx: number; sy: number; x: number; y: number; moved: boolean } | null = null;
+  let pinch: { d: number; z: number } | null = null;
+  stage.addEventListener("pointerdown", (e) => {
+    pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    try {
+      stage.setPointerCapture(e.pointerId);
+    } catch {}
+    if (pts.size === 2) {
+      const [a, b] = [...pts.values()];
+      pinch = { d: Math.hypot(a.x - b.x, a.y - b.y), z };
+      pan = null;
+    } else pan = { sx: e.clientX, sy: e.clientY, x, y, moved: false };
+  });
+  stage.addEventListener("pointermove", (e) => {
+    if (!pts.has(e.pointerId)) return;
+    pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pinch && pts.size >= 2) {
+      const [a, b] = [...pts.values()];
+      zoomAt((a.x + b.x) / 2, (a.y + b.y) / 2, (pinch.z * Math.hypot(a.x - b.x, a.y - b.y)) / pinch.d);
+    } else if (pan) {
+      if (Math.hypot(e.clientX - pan.sx, e.clientY - pan.sy) > 4) pan.moved = true;
+      if (z > 1) {
+        x = pan.x + e.clientX - pan.sx;
+        y = pan.y + e.clientY - pan.sy;
+        apply();
+      }
+    }
+  });
+  let lastTap = 0;
+  const up = (e: PointerEvent) => {
+    pts.delete(e.pointerId);
+    if (pts.size < 2) pinch = null;
+    const p = pan;
+    pan = null;
+    if (!p || p.moved || e.type === "pointercancel") return;
+    const now = Date.now();
+    if (now - lastTap < 350) {
+      lastTap = 0;
+      toggleZoom(e.clientX, e.clientY);
+    } else {
+      lastTap = now;
+      // A single click beside the picture closes the viewer (once it's clearly not a double-click).
+      const onImg = e.target === img;
+      if (!onImg) setTimeout(() => lastTap === now && root === el && close(), 360);
+    }
+  };
+  stage.addEventListener("pointerup", up);
+  stage.addEventListener("pointercancel", up);
+
+  img.addEventListener("load", () => {
+    size();
+    apply();
+  });
+  show(i);
+}

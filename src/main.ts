@@ -5,6 +5,7 @@ import type { Board, BoardSummary, Edge, Kind, Pin } from "./types";
 import { COLORS, FOLDED_H, FOLDED_W, FOLDER_H } from "./types";
 import { icons } from "./icons";
 import { applyCork, CORK_TILE } from "./cork";
+import { openViewer } from "./viewer";
 import { closeDialog, closeMenu, confirmBox, dialog, esc, h, menu, toast } from "./ui";
 
 // ---------- theme ----------
@@ -765,7 +766,26 @@ function openPin(id: string) {
   if (!p) return;
   if (p.kind === "note") return editNote(id);
   if (p.kind === "folder") return run(() => api.fold(S.board!.id, id, !p.folded));
+  if (p.kind === "image") return viewPicture(id);
+  openExternal(id);
+}
+
+/** Opens the pin with the system's program (browser, file manager, picture viewer…). */
+function openExternal(id: string) {
   api.openPin(S.board!.id, id).catch((e) => toast(String(e), "error"));
+}
+
+/** The in-app picture viewer, going through the board's pictures top to bottom, left to right. */
+function viewPicture(id: string) {
+  const b = S.board!;
+  const pics = b.pins
+    .filter((p) => p.kind === "image" && !p.inbox && !hidden(p))
+    .sort((a, c) => a.y - c.y || a.x - c.x)
+    .map((p) => ({ id: p.id, src: p.asset ? assetUrlNow(b.id, p.asset) : p.url ?? "", title: p.title || p.asset || domain(p.url) || "Picture" }));
+  openViewer(pics, pics.findIndex((p) => p.id === id), openExternal, (last) => {
+    // Back on the board, the picture you ended on is selected.
+    if (byId(last)) select([last]);
+  });
 }
 
 function pinMenu(id: string, x: number, y: number) {
@@ -777,7 +797,10 @@ function pinMenu(id: string, x: number, y: number) {
   const items = [
     p.kind === "note" ? { label: "Edit text", icon: icons.note, hint: "Enter", run: () => editNote(id) } : null,
     p.kind === "link" ? { label: "Open link", icon: icons.link, run: () => openPin(id) } : null,
-    p.kind === "file" || p.kind === "dir" || p.kind === "image" ? { label: "Open", icon: p.kind === "dir" ? icons.dir : icons.file, run: () => openPin(id) } : null,
+    p.kind === "image" ? { label: "View", icon: icons.image, hint: "Enter", run: () => viewPicture(id) } : null,
+    p.kind === "file" || p.kind === "dir" || p.kind === "image"
+      ? { label: p.kind === "image" ? "Open in default app" : "Open", icon: p.kind === "dir" ? icons.dir : icons.file, run: () => openExternal(id) }
+      : null,
     (p.kind === "file" || p.kind === "image") && inTauri ? { label: "Show in folder", icon: icons.dir, run: () => api.revealPin(b, id).catch((e) => toast(String(e), "error")) } : null,
     p.kind === "folder" ? { label: p.folded ? "Unfold" : "Fold", icon: icons.dir, run: () => run(() => api.fold(b, id, !p.folded)) } : null,
     { label: "Edit…", hint: "F2", run: () => editPin(id) },
@@ -1293,7 +1316,7 @@ const KEYS: [string, string][] = [
   ["Ctrl+Z", "Undo"],
   ["Ctrl+Y, Ctrl+Shift+Z", "Redo"],
   ["N, double-click the cork", "New note"],
-  ["Enter", "Open (edit a note, open a link or file, fold a folder)"],
+  ["Enter, double-click", "Open: edit a note, view a picture, open a link or file, fold a folder"],
   ["F2", "Edit title, text, address or path"],
   ["Del, Backspace", "Remove the selection"],
   ["Ctrl+D", "Duplicate"],

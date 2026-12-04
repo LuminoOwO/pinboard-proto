@@ -323,6 +323,16 @@ html[data-strings="hidden"] #strings, html[data-strings="hidden"] #tags, html[da
   .pushpin { width: 24px; height: 24px; margin-left: -12px; top: -6px; }
 }
 
+/* Picture viewer */
+#viewer { position: fixed; inset: 0; z-index: 100005; background: rgba(8, 10, 14, 0.92); display: flex; flex-direction: column; }
+#viewer .v-stage { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; overflow: hidden; touch-action: none; cursor: zoom-out; padding: 16px 16px 70px; }
+#viewer img { flex: none; object-fit: contain; transform-origin: center; cursor: grab; box-shadow: 0 8px 40px rgba(0, 0, 0, 0.6); user-select: none; }
+#viewer .v-bar { left: 50%; bottom: calc(14px + env(safe-area-inset-bottom, 0px)); transform: translateX(-50%); max-width: calc(100vw - 20px); }
+#viewer .v-title { color: var(--hud-text); text-shadow: var(--hud-glow); font-size: 12px; padding: 0 8px; max-width: 40vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#viewer .v-title small { opacity: 0.7; margin-left: 6px; }
+#viewer .v-bar button { min-width: 0; padding: 0 10px; }
+@media (max-width: 560px) { #viewer [data-ext], #viewer [data-zoom] { display: none; } #viewer .v-title { max-width: 46vw; } }
+
 /* Menu rows: icon in the Windows 7 gutter, label after the line. */
 .pb-menu [role="menuitem"] > button { padding: 4px 18px 4px 6px !important; gap: 14px; }
 .pb-menu .mi-icon { width: 16px; }
