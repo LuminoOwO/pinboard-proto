@@ -1,0 +1,740 @@
+use crate::{err, now_ms, Error, Result};
+use serde::{Deserialize, Serialize};
+
+/// What a pin is.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Hash)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    /// Text. Lines starting with `- [ ]` / `- [x]` show as a checklist.
+    Note,
+    /// A web address.
+    Link,
+    /// A picture, copied into the board's `assets/` folder.
+    Image,
+    /// A file on disk (the board keeps its path, not a copy).
+    File,
+    /// A folder on disk, opened in the file manager.
+    Dir,
+    /// A board folder: holds other pins and folds them away.
+    Folder,
+}
+
+impl Kind {
+    pub const ALL: [Kind; 6] = [Kind::Note, Kind::Link, Kind::Image, Kind::File, Kind::Dir, Kind::Folder];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Kind::Note => "note",
+            Kind::Link => "link",
+            Kind::Image => "image",
+            Kind::File => "file",
+            Kind::Dir => "dir",
+            Kind::Folder => "folder",
+        }
+    }
+
+    pub fn parse(s: &str) -> Result<Kind> {
+        let s = s.trim().to_ascii_lowercase();
+        Kind::ALL
+            .into_iter()
+            .find(|k| k.name() == s)
+            .ok_or_else(|| Error(format!("unknown pin kind '{s}' (use note, link, image, file, dir or folder)")))
+    }
+
+    /// Default width on the board.
+    pub fn default_w(self) -> f64 {
+        match self {
+            Kind::Note => 220.0,
+            Kind::Link => 260.0,
+            Kind::Image => 260.0,
+            Kind::File | Kind::Dir => 240.0,
+            Kind::Folder => 480.0,
+        }
+    }
+
+    /// About how tall the app draws it; used to find free space.
+    pub fn est_h(self) -> f64 {
+        match self {
+            Kind::Note => 150.0,
+            Kind::Link => 110.0,
+            Kind::Image => 210.0,
+            Kind::File | Kind::Dir => 80.0,
+            Kind::Folder => FOLDED_H,
+        }
+    }
+}
+
+/// Size of a folded folder on the board.
+pub const FOLDED_W: f64 = 200.0;
+pub const FOLDED_H: f64 = 120.0;
+/// Default frame of an unfolded folder.
+pub const FOLDER_H: f64 = 320.0;
+/// Height of an unfolded folder's title bar.
+pub const FOLDER_BAR: f64 = 34.0;
+
+/// Pushpin colours (also usable as tags).
+pub const COLORS: [&str; 6] = ["red", "blue", "green", "yellow", "purple", "grey"];
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+/// One thing on the board.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Pin {
+    pub id: String,
+    pub kind: Kind,
+    /// Top-left corner, in board units. Pins inside folders keep board
+    /// coordinates too, so unfolding puts them back exactly where they were.
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    /// Only folders store a height (the frame when unfolded); other pins are as tall as their content.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub h: Option<f64>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub title: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// File or dir on disk.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// Picture file name in the board's assets folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset: Option<String>,
+    /// Pushpin colour, one of [`COLORS`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    /// The folder this pin is in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+    /// Folders only: folded away into one card.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub folded: bool,
+    /// Waiting in the "From Claude" tray until someone places it on the board.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub inbox: bool,
+    /// Who added it: "app", "cli" or "claude".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+    pub created: u64,
+    pub updated: u64,
+}
+
+impl Pin {
+    /// Title, or the first line of text, or the url / path / file name.
+    pub fn label(&self) -> String {
+        if !self.title.is_empty() {
+            return self.title.clone();
+        }
+        if let Some(line) = self.text.lines().map(str::trim).find(|l| !l.is_empty()) {
+            let line = line.trim_start_matches("- [ ]").trim_start_matches("- [x]").trim();
+            return line.chars().take(60).collect();
+        }
+        if let Some(u) = &self.url {
+            return u.clone();
+        }
+        if let Some(p) = &self.path {
+            return p.rsplit(['/', '\\']).find(|s| !s.is_empty()).unwrap_or(p).to_string();
+        }
+        self.asset.clone().unwrap_or_else(|| self.kind.name().to_string())
+    }
+
+    /// The space it takes on the board (estimated for content-sized pins).
+    pub fn rect(&self) -> Rect {
+        if self.kind == Kind::Folder {
+            if self.folded {
+                return Rect { x: self.x, y: self.y, w: FOLDED_W, h: FOLDED_H };
+            }
+            return Rect { x: self.x, y: self.y, w: self.w, h: self.h.unwrap_or(FOLDER_H) };
+        }
+        let h = match self.kind {
+            Kind::Note => {
+                let lines = self.text.lines().count().max(1) as f64 + if self.title.is_empty() { 0.0 } else { 1.0 };
+                (40.0 + lines * 20.0).clamp(90.0, 400.0)
+            }
+            Kind::Image => self.w * 0.62 + 40.0,
+            k => k.est_h(),
+        };
+        Rect { x: self.x, y: self.y, w: self.w, h }
+    }
+}
+
+/// A rectangle on the board.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Rect {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+}
+
+impl Rect {
+    pub fn overlaps(&self, o: &Rect, gap: f64) -> bool {
+        self.x < o.x + o.w + gap && o.x < self.x + self.w + gap && self.y < o.y + o.h + gap && o.y < self.y + self.h + gap
+    }
+    pub fn contains(&self, px: f64, py: f64) -> bool {
+        px >= self.x && px <= self.x + self.w && py >= self.y && py <= self.y + self.h
+    }
+}
+
+/// A line between two pins.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Edge {
+    pub id: String,
+    pub from: String,
+    pub to: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+}
+
+/// One board: what `board.json` holds.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Board {
+    /// File format version.
+    pub format: u32,
+    pub id: String,
+    pub name: String,
+    /// Goes up by one with every saved change (the app uses it to notice outside changes).
+    pub rev: u64,
+    pub created: u64,
+    pub updated: u64,
+    #[serde(default)]
+    pub pins: Vec<Pin>,
+    #[serde(default)]
+    pub edges: Vec<Edge>,
+    /// Next number for new pin / line ids.
+    #[serde(default = "one")]
+    pub next: u64,
+}
+
+fn one() -> u64 {
+    1
+}
+
+/// A new pin: everything optional except the kind.
+#[derive(Deserialize, Serialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct NewPin {
+    pub kind: Option<Kind>,
+    pub title: String,
+    pub text: String,
+    pub url: Option<String>,
+    pub path: Option<String>,
+    pub asset: Option<String>,
+    pub color: Option<String>,
+    /// Folder id or title to put it in.
+    pub parent: Option<String>,
+    pub x: Option<f64>,
+    pub y: Option<f64>,
+    pub w: Option<f64>,
+    pub h: Option<f64>,
+    /// Put it in the "From Claude" tray instead of on the board.
+    pub inbox: bool,
+    pub by: Option<String>,
+}
+
+/// Changes to a pin; `None` keeps the value. An empty string clears
+/// title, text, url, path or color.
+#[derive(Deserialize, Serialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct PinPatch {
+    pub title: Option<String>,
+    pub text: Option<String>,
+    pub url: Option<String>,
+    pub path: Option<String>,
+    pub color: Option<String>,
+    pub x: Option<f64>,
+    pub y: Option<f64>,
+    pub w: Option<f64>,
+    pub h: Option<f64>,
+    pub inbox: Option<bool>,
+}
+
+fn opt(v: String) -> Option<String> {
+    let v = v.trim().to_string();
+    if v.is_empty() {
+        None
+    } else {
+        Some(v)
+    }
+}
+
+fn check_color(c: &Option<String>) -> Result<Option<String>> {
+    match c.as_deref().map(str::trim) {
+        None | Some("") => Ok(None),
+        Some(c) => {
+            let c = c.to_ascii_lowercase();
+            let c = if c == "gray" { "grey".to_string() } else { c };
+            if COLORS.contains(&c.as_str()) {
+                Ok(Some(c))
+            } else {
+                err(format!("unknown colour '{c}' (use {})", COLORS.join(", ")))
+            }
+        }
+    }
+}
+
+impl Board {
+    pub fn new(id: &str, name: &str) -> Board {
+        let now = now_ms();
+        Board {
+            format: 1,
+            id: id.to_string(),
+            name: name.to_string(),
+            rev: 0,
+            created: now,
+            updated: now,
+            pins: Vec::new(),
+            edges: Vec::new(),
+            next: 1,
+        }
+    }
+
+    fn next_id(&mut self, prefix: &str) -> String {
+        let id = format!("{prefix}{}", self.next);
+        self.next += 1;
+        id
+    }
+
+    pub fn pin(&self, id: &str) -> Option<&Pin> {
+        self.pins.iter().find(|p| p.id == id)
+    }
+
+    fn pin_mut(&mut self, id: &str) -> Result<&mut Pin> {
+        self.pins.iter_mut().find(|p| p.id == id).ok_or_else(|| Error(format!("no pin '{id}' on board '{}'", self.name)))
+    }
+
+    /// Finds a pin by id, exact title, or a unique part of its label.
+    pub fn find(&self, reference: &str) -> Result<&Pin> {
+        let r = reference.trim();
+        if let Some(p) = self.pin(r) {
+            return Ok(p);
+        }
+        let low = r.to_lowercase();
+        let exact: Vec<&Pin> = self.pins.iter().filter(|p| p.label().to_lowercase() == low).collect();
+        if exact.len() == 1 {
+            return Ok(exact[0]);
+        }
+        let part: Vec<&Pin> = if exact.is_empty() {
+            self.pins.iter().filter(|p| p.label().to_lowercase().contains(&low)).collect()
+        } else {
+            exact
+        };
+        match part.len() {
+            1 => Ok(part[0]),
+            0 => err(format!("no pin matching '{r}' on board '{}'", self.name)),
+            _ => err(format!(
+                "'{r}' matches {} pins: {}. Use the id.",
+                part.len(),
+                part.iter().take(8).map(|p| format!("{} ({})", p.id, p.label())).collect::<Vec<_>>().join(", ")
+            )),
+        }
+    }
+
+    /// Like [`Board::find`] but returns the id.
+    pub fn find_id(&self, reference: &str) -> Result<String> {
+        self.find(reference).map(|p| p.id.clone())
+    }
+
+    fn find_folder(&self, reference: &str) -> Result<String> {
+        let p = self.find(reference)?;
+        if p.kind != Kind::Folder {
+            return err(format!("'{}' is a {}, not a folder", p.label(), p.kind.name()));
+        }
+        Ok(p.id.clone())
+    }
+
+    /// All pins inside a folder, nested ones too.
+    pub fn descendants(&self, folder: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut stack = vec![folder.to_string()];
+        while let Some(f) = stack.pop() {
+            for p in self.pins.iter().filter(|p| p.parent.as_deref() == Some(f.as_str())) {
+                out.push(p.id.clone());
+                if p.kind == Kind::Folder {
+                    stack.push(p.id.clone());
+                }
+            }
+        }
+        out
+    }
+
+    /// Whether the pin is hidden inside a folded folder (at any level).
+    pub fn hidden(&self, id: &str) -> bool {
+        let mut cur = self.pin(id).and_then(|p| p.parent.clone());
+        let mut guard = 0;
+        while let Some(f) = cur {
+            guard += 1;
+            if guard > 64 {
+                break;
+            }
+            match self.pin(&f) {
+                Some(fp) if fp.folded => return true,
+                Some(fp) => cur = fp.parent.clone(),
+                None => break,
+            }
+        }
+        false
+    }
+
+    /// A free spot for a w×h pin, scanning from (sx, sy) rightwards then down,
+    /// among the pins on the same level (top level, or inside `parent`).
+    pub fn free_spot(&self, parent: Option<&str>, w: f64, h: f64, sx: f64, sy: f64, max_x: f64) -> (f64, f64) {
+        let others: Vec<Rect> = self
+            .pins
+            .iter()
+            .filter(|p| !p.inbox && p.parent.as_deref() == parent && Some(p.id.as_str()) != parent)
+            .map(|p| p.rect())
+            .collect();
+        let step = 20.0;
+        let mut y = sy;
+        for _ in 0..400 {
+            let mut x = sx;
+            while x + w <= max_x.max(sx + w) {
+                let r = Rect { x, y, w, h };
+                if !others.iter().any(|o| o.overlaps(&r, 16.0)) {
+                    return (x, y);
+                }
+                x += step;
+            }
+            y += step;
+        }
+        (sx, y)
+    }
+
+    /// Adds a pin and returns it. Without x/y it goes to a free spot (inside its folder if it has one).
+    pub fn add_pin(&mut self, new: NewPin) -> Result<Pin> {
+        let kind = new.kind.ok_or_else(|| Error("a new pin needs a kind".into()))?;
+        let color = check_color(&new.color)?;
+        let parent = match new.parent.as_deref().map(str::trim) {
+            None | Some("") => None,
+            Some(r) => Some(self.find_folder(r)?),
+        };
+        match kind {
+            Kind::Link if new.url.as_deref().map(str::trim).unwrap_or("").is_empty() => return err("a link pin needs a url"),
+            Kind::File | Kind::Dir if new.path.as_deref().map(str::trim).unwrap_or("").is_empty() => {
+                return err(format!("a {} pin needs a path", kind.name()))
+            }
+            Kind::Image if new.asset.is_none() && new.url.is_none() => return err("an image pin needs a picture"),
+            Kind::Folder if new.title.trim().is_empty() => return err("a folder needs a name"),
+            _ => {}
+        }
+        let w = new.w.unwrap_or(kind.default_w()).clamp(60.0, 4000.0);
+        let h = if kind == Kind::Folder { Some(new.h.unwrap_or(FOLDER_H).clamp(80.0, 4000.0)) } else { None };
+        let inbox = new.inbox && parent.is_none() && new.x.is_none() && new.y.is_none();
+        let (x, y) = match (new.x, new.y) {
+            (Some(x), Some(y)) => (x, y),
+            _ if inbox => (0.0, 0.0),
+            _ => {
+                let est = Pin {
+                    id: String::new(),
+                    kind,
+                    x: 0.0,
+                    y: 0.0,
+                    w,
+                    h,
+                    title: new.title.clone(),
+                    text: new.text.clone(),
+                    url: None,
+                    path: None,
+                    asset: None,
+                    color: None,
+                    parent: None,
+                    folded: false,
+                    inbox: false,
+                    by: None,
+                    created: 0,
+                    updated: 0,
+                }
+                .rect();
+                match parent.as_deref().and_then(|f| self.pin(f)) {
+                    Some(f) => {
+                        let fr = Rect { x: f.x, y: f.y, w: f.w, h: f.h.unwrap_or(FOLDER_H) };
+                        self.free_spot(parent.as_deref(), w, est.h, fr.x + 16.0, fr.y + FOLDER_BAR + 16.0, fr.x + fr.w - 16.0)
+                    }
+                    None => {
+                        let sx = new.x.unwrap_or(60.0);
+                        let sy = new.y.unwrap_or(60.0);
+                        self.free_spot(None, w, est.h, sx, sy, sx + 1600.0)
+                    }
+                }
+            }
+        };
+        let now = now_ms();
+        let pin = Pin {
+            id: self.next_id("p"),
+            kind,
+            x: x.round(),
+            y: y.round(),
+            w: w.round(),
+            h,
+            title: new.title.trim().to_string(),
+            text: new.text.trim_end().to_string(),
+            url: new.url.and_then(opt),
+            path: new.path.and_then(opt),
+            asset: new.asset.and_then(opt),
+            color,
+            parent,
+            folded: false,
+            inbox,
+            by: new.by.and_then(opt),
+            created: now,
+            updated: now,
+        };
+        self.pins.push(pin.clone());
+        if let Some(f) = pin.parent.clone() {
+            self.grow_folder(&f);
+        }
+        Ok(pin)
+    }
+
+    /// Makes an unfolded folder's frame big enough for its pins.
+    fn grow_folder(&mut self, folder: &str) {
+        let kids: Vec<Rect> = self.pins.iter().filter(|p| p.parent.as_deref() == Some(folder)).map(|p| p.rect()).collect();
+        if let Ok(f) = self.pin_mut(folder) {
+            let mut h = f.h.unwrap_or(FOLDER_H);
+            for k in &kids {
+                f.w = f.w.max(k.x + k.w + 16.0 - f.x);
+                h = h.max(k.y + k.h + 16.0 - f.y);
+            }
+            f.h = Some(h);
+        }
+    }
+
+    /// Changes a pin.
+    pub fn update_pin(&mut self, id: &str, patch: PinPatch) -> Result<Pin> {
+        let color = match &patch.color {
+            Some(c) => Some(check_color(&Some(c.clone()))?),
+            None => None,
+        };
+        let (dx, dy, is_folder);
+        {
+            let p = self.pin_mut(id)?;
+            if let Some(t) = patch.title {
+                p.title = t.trim().to_string();
+            }
+            if let Some(t) = patch.text {
+                p.text = t.trim_end().to_string();
+            }
+            if let Some(u) = patch.url {
+                p.url = opt(u);
+            }
+            if let Some(u) = patch.path {
+                p.path = opt(u);
+            }
+            if let Some(c) = color {
+                p.color = c;
+            }
+            if let Some(w) = patch.w {
+                p.w = w.clamp(60.0, 4000.0).round();
+            }
+            if let Some(h) = patch.h {
+                if p.kind == Kind::Folder {
+                    p.h = Some(h.clamp(80.0, 4000.0).round());
+                }
+            }
+            if let Some(i) = patch.inbox {
+                p.inbox = i && p.parent.is_none();
+            }
+            let nx = patch.x.map(f64::round).unwrap_or(p.x);
+            let ny = patch.y.map(f64::round).unwrap_or(p.y);
+            dx = nx - p.x;
+            dy = ny - p.y;
+            p.x = nx;
+            p.y = ny;
+            p.updated = now_ms();
+            is_folder = p.kind == Kind::Folder;
+            if p.kind == Kind::Folder && p.title.is_empty() {
+                p.title = "Folder".into();
+            }
+        }
+        if is_folder && (dx != 0.0 || dy != 0.0) {
+            for kid in self.descendants(id) {
+                if let Ok(k) = self.pin_mut(&kid) {
+                    k.x += dx;
+                    k.y += dy;
+                }
+            }
+        }
+        Ok(self.pin(id).cloned().expect("pin exists"))
+    }
+
+    /// Moves a pin (and, for a folder, everything in it).
+    pub fn move_pin(&mut self, id: &str, x: f64, y: f64) -> Result<Pin> {
+        self.update_pin(id, PinPatch { x: Some(x), y: Some(y), inbox: Some(false), ..Default::default() })
+    }
+
+    /// Puts a pin into a folder (`None`: out onto the board).
+    pub fn set_parent(&mut self, id: &str, folder: Option<&str>) -> Result<Pin> {
+        let folder = match folder {
+            Some(f) => {
+                let f = self.find_folder(f)?;
+                if f == id || self.descendants(id).contains(&f) {
+                    return err("a folder can't go inside itself");
+                }
+                Some(f)
+            }
+            None => None,
+        };
+        let cur = self.pin(id).ok_or_else(|| Error(format!("no pin '{id}'")))?.clone();
+        if cur.parent == folder {
+            return Ok(cur);
+        }
+        // Into a folder: if it doesn't sit inside the frame yet, find room there.
+        let mut pos = None;
+        if let Some(f) = folder.as_deref().and_then(|f| self.pin(f)) {
+            let frame = Rect { x: f.x, y: f.y + FOLDER_BAR, w: f.w, h: f.h.unwrap_or(FOLDER_H) - FOLDER_BAR };
+            let r = cur.rect();
+            if !(frame.contains(r.x, r.y) && frame.contains(r.x + r.w.min(frame.w), r.y + 10.0)) {
+                pos = Some(self.free_spot(folder.as_deref(), r.w, r.h, f.x + 16.0, f.y + FOLDER_BAR + 16.0, f.x + f.w - 16.0));
+            }
+        }
+        // Out of a folded folder: put it next to the folder.
+        if folder.is_none() {
+            if let Some(old) = cur.parent.as_deref().and_then(|f| self.pin(f)) {
+                if self.hidden(id) || old.folded {
+                    let r = cur.rect();
+                    pos = Some(self.free_spot(None, r.w, r.h, old.x + FOLDED_W + 30.0, old.y, old.x + FOLDED_W + 1200.0));
+                }
+            }
+        }
+        let (dx, dy) = match pos {
+            Some((x, y)) => (x - cur.x, y - cur.y),
+            None => (0.0, 0.0),
+        };
+        {
+            let p = self.pin_mut(id)?;
+            p.parent = folder.clone();
+            p.inbox = false;
+            p.x += dx;
+            p.y += dy;
+            p.updated = now_ms();
+        }
+        if cur.kind == Kind::Folder && (dx != 0.0 || dy != 0.0) {
+            for kid in self.descendants(id) {
+                if let Ok(k) = self.pin_mut(&kid) {
+                    k.x += dx;
+                    k.y += dy;
+                }
+            }
+        }
+        if let Some(f) = folder {
+            self.grow_folder(&f);
+        }
+        Ok(self.pin(id).cloned().expect("pin exists"))
+    }
+
+    /// Folds or unfolds a folder.
+    pub fn set_folded(&mut self, folder: &str, folded: bool) -> Result<Pin> {
+        let id = self.find_folder(folder)?;
+        let p = self.pin_mut(&id)?;
+        p.folded = folded;
+        p.updated = now_ms();
+        Ok(p.clone())
+    }
+
+    /// Makes a folder around existing pins (or an empty one at a free spot).
+    pub fn make_folder(&mut self, name: &str, pins: &[String], by: Option<String>) -> Result<Pin> {
+        let ids: Vec<String> = pins.iter().map(|r| self.find_id(r)).collect::<Result<_>>()?;
+        if ids.is_empty() {
+            return self.add_pin(NewPin { kind: Some(Kind::Folder), title: name.into(), by, ..Default::default() });
+        }
+        let rects: Vec<Rect> = ids.iter().filter_map(|i| self.pin(i)).map(|p| p.rect()).collect();
+        let x0 = rects.iter().map(|r| r.x).fold(f64::MAX, f64::min) - 16.0;
+        let y0 = rects.iter().map(|r| r.y).fold(f64::MAX, f64::min) - 16.0 - FOLDER_BAR;
+        let x1 = rects.iter().map(|r| r.x + r.w).fold(f64::MIN, f64::max) + 16.0;
+        let y1 = rects.iter().map(|r| r.y + r.h).fold(f64::MIN, f64::max) + 16.0;
+        // The new folder sits where the pins' common parent is.
+        let parent = self.pin(&ids[0]).and_then(|p| p.parent.clone());
+        let folder = self.add_pin(NewPin {
+            kind: Some(Kind::Folder),
+            title: name.into(),
+            parent: parent.clone(),
+            x: Some(x0),
+            y: Some(y0),
+            w: Some(x1 - x0),
+            h: Some(y1 - y0),
+            by,
+            ..Default::default()
+        })?;
+        for id in &ids {
+            let p = self.pin_mut(id)?;
+            p.parent = Some(folder.id.clone());
+            p.inbox = false;
+        }
+        Ok(self.pin(&folder.id).cloned().expect("folder exists"))
+    }
+
+    /// Removes a pin and its lines. A folder's pins move out to where the folder was.
+    pub fn remove_pin(&mut self, id: &str) -> Result<Pin> {
+        let idx = self.pins.iter().position(|p| p.id == id).ok_or_else(|| Error(format!("no pin '{id}'")))?;
+        let gone = self.pins.remove(idx);
+        if gone.kind == Kind::Folder {
+            for p in self.pins.iter_mut().filter(|p| p.parent.as_deref() == Some(id)) {
+                p.parent = gone.parent.clone();
+            }
+        }
+        self.edges.retain(|e| e.from != id && e.to != id);
+        Ok(gone)
+    }
+
+    /// Draws a line between two pins (no duplicates; returns the existing one).
+    pub fn connect(&mut self, a: &str, b: &str, label: Option<String>) -> Result<Edge> {
+        let a = self.find_id(a)?;
+        let b = self.find_id(b)?;
+        if a == b {
+            return err("a pin can't connect to itself");
+        }
+        let label = label.and_then(opt);
+        if let Some(e) = self.edges.iter_mut().find(|e| (e.from == a && e.to == b) || (e.from == b && e.to == a)) {
+            if label.is_some() {
+                e.label = label;
+            }
+            return Ok(e.clone());
+        }
+        let edge = Edge { id: self.next_id("e"), from: a, to: b, label };
+        self.edges.push(edge.clone());
+        Ok(edge)
+    }
+
+    /// Removes the line between two pins, or a line by id.
+    pub fn disconnect(&mut self, a: &str, b: Option<&str>) -> Result<Edge> {
+        let idx = match b {
+            None => self.edges.iter().position(|e| e.id == a),
+            Some(b) => {
+                let a = self.find_id(a)?;
+                let b = self.find_id(b)?;
+                self.edges.iter().position(|e| (e.from == a && e.to == b) || (e.from == b && e.to == a))
+            }
+        };
+        match idx {
+            Some(i) => Ok(self.edges.remove(i)),
+            None => err("no such line"),
+        }
+    }
+
+    /// Sanity fixes after loading a file someone edited by hand.
+    pub fn repair(&mut self) {
+        let ids: std::collections::HashSet<String> = self.pins.iter().map(|p| p.id.clone()).collect();
+        let folders: std::collections::HashSet<String> =
+            self.pins.iter().filter(|p| p.kind == Kind::Folder).map(|p| p.id.clone()).collect();
+        for p in self.pins.iter_mut() {
+            if p.parent.as_ref().is_some_and(|f| !folders.contains(f) || *f == p.id) {
+                p.parent = None;
+            }
+        }
+        self.edges.retain(|e| ids.contains(&e.from) && ids.contains(&e.to) && e.from != e.to);
+        let max = self
+            .pins
+            .iter()
+            .map(|p| p.id.as_str())
+            .chain(self.edges.iter().map(|e| e.id.as_str()))
+            .filter_map(|i| i.get(1..).and_then(|n| n.parse::<u64>().ok()))
+            .max()
+            .unwrap_or(0);
+        self.next = self.next.max(max + 1);
+    }
+}

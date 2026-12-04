@@ -1,0 +1,96 @@
+// Talks to the Rust side (src-tauri/src/lib.rs). Outside Tauri (a plain browser,
+// `npm run dev` for layout work) it uses an in-memory board instead.
+
+import type { Board, BoardSummary, Change, NewPin, PinPatch, Removed } from "./types";
+import { mock } from "./mock";
+
+export const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+
+async function call<T>(cmd: string, args: Record<string, unknown> = {}): Promise<T> {
+  if (inTauri) {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return invoke<T>(cmd, args);
+  }
+  return mock(cmd, args) as Promise<T>;
+}
+
+export const api = {
+  listBoards: () => call<BoardSummary[]>("list_boards"),
+  openBoard: (board?: string) => call<Board>("open_board", { board: board ?? null }),
+  createBoard: (name: string) => call<Board>("create_board", { name }),
+  renameBoard: (board: string, name: string) => call<Board>("rename_board", { board, name }),
+  deleteBoard: (board: string) => call<void>("delete_board", { board }),
+  setDefaultBoard: (board: string) => call<void>("set_default_board", { board }),
+  addPin: (board: string, pin: NewPin) => call<Change>("add_pin", { board, pin }),
+  updatePin: (board: string, id: string, patch: PinPatch) => call<Change>("update_pin", { board, id, patch }),
+  movePins: (board: string, moves: { id: string; x: number; y: number }[]) => call<Change>("move_pins", { board, moves }),
+  setParent: (board: string, id: string, folder: string | null) => call<Change>("set_parent", { board, id, folder }),
+  removePins: (board: string, ids: string[]) => call<{ board: Board; removed: Removed }>("remove_pins", { board, ids }),
+  restore: (board: string, removed: Removed) => call<Change>("restore", { board, removed }),
+  connect: (board: string, from: string, to: string, label?: string) => call<Change>("connect", { board, from, to, label: label ?? null }),
+  disconnect: (board: string, edge: string) => call<Change>("disconnect", { board, edge }),
+  fold: (board: string, id: string, folded: boolean) => call<Change>("fold", { board, id, folded }),
+  makeFolder: (board: string, name: string, ids: string[], x?: number, y?: number) =>
+    call<Change>("make_folder", { board, name, ids, x: x ?? null, y: y ?? null }),
+  importImage: (board: string, name: string, data: string, x?: number, y?: number, parent?: string) =>
+    call<Change>("import_image", { board, name, data, x: x ?? null, y: y ?? null, parent: parent ?? null }),
+  addPaths: (board: string, paths: string[], x: number, y: number, parent?: string) =>
+    call<Change>("add_paths", { board, paths, x, y, parent: parent ?? null }),
+  openPin: (board: string, id: string) => call<void>("open_pin", { board, id }),
+  revealPin: (board: string, id: string) => call<void>("reveal_pin", { board, id }),
+  info: () => call<{ data_dir: string; version: string; engine: string }>("app_info"),
+};
+
+/** URL of a picture in a board's assets folder. */
+export async function assetUrl(board: string, file: string): Promise<string> {
+  if (!inTauri) return mockAssetUrl(file);
+  const { convertFileSrc } = await import("@tauri-apps/api/core");
+  return convertFileSrc(`${board}/${file}`, "pinasset");
+}
+
+let convert: ((p: string, proto: string) => string) | null = null;
+/** Same as assetUrl, without waiting (after init()). */
+export function assetUrlNow(board: string, file: string): string {
+  if (!inTauri) return mockAssetUrl(file);
+  return convert ? convert(`${board}/${file}`, "pinasset") : "";
+}
+
+function mockAssetUrl(file: string): string {
+  const hue = [...file].reduce((a, c) => a + c.charCodeAt(0), 0) % 360;
+  const svg = `<svg xmlns='http://www.w3.org/2000/svg' width='256' height='160'><rect width='256' height='160' fill='hsl(${hue},70%,78%)'/><circle cx='200' cy='42' r='18' fill='%23fff6c2'/><path d='M0 115 Q60 75 130 110 T256 100 V160 H0Z' fill='%237cc46a'/><path d='M0 138 Q90 108 170 134 T256 126 V160 H0Z' fill='%234fa34a'/></svg>`;
+  return `data:image/svg+xml;utf8,${svg.replace(/#/g, "%23")}`;
+}
+
+export async function init(): Promise<void> {
+  if (!inTauri) return;
+  const core = await import("@tauri-apps/api/core");
+  convert = core.convertFileSrc;
+}
+
+/** Board changed on disk (CLI, Claude, the app). */
+export async function onBoardChanged(f: (id: string) => void, onList: () => void): Promise<void> {
+  if (!inTauri) return;
+  const { listen } = await import("@tauri-apps/api/event");
+  await listen<string>("board-changed", (e) => f(e.payload));
+  await listen("boards-changed", () => onList());
+}
+
+/** Files dropped on the window, with the drop position in CSS pixels. */
+export async function onFileDrop(f: (paths: string[], x: number, y: number) => void, hover: (on: boolean) => void): Promise<void> {
+  if (!inTauri) return;
+  try {
+    const { getCurrentWebview } = await import("@tauri-apps/api/webview");
+    await getCurrentWebview().onDragDropEvent((e) => {
+      const p = e.payload;
+      if (p.type === "over" || p.type === "enter") hover(true);
+      else if (p.type === "leave") hover(false);
+      else if (p.type === "drop") {
+        hover(false);
+        const ratio = window.devicePixelRatio || 1;
+        f(p.paths, p.position.x / ratio, p.position.y / ratio);
+      }
+    });
+  } catch {
+    // Not every runtime reports drops; pasting and the + buttons still work.
+  }
+}

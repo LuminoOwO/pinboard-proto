@@ -1,0 +1,1248 @@
+import "7.css/dist/7.css";
+import "./style.css";
+import { api, assetUrlNow, init, inTauri, onBoardChanged, onFileDrop } from "./api";
+import type { Board, BoardSummary, Edge, Kind, Pin, Removed } from "./types";
+import { COLORS, FOLDED_H, FOLDED_W, FOLDER_H } from "./types";
+import { icons } from "./icons";
+import { closeDialog, closeMenu, confirmBox, dialog, esc, h, menu, toast } from "./ui";
+
+// ---------- theme ----------
+type Theme = "light" | "dark";
+function savedTheme(): Theme {
+  try {
+    const t = localStorage.getItem("pb.theme");
+    if (t === "light" || t === "dark") return t;
+  } catch {}
+  return matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+}
+document.documentElement.dataset.theme = savedTheme();
+
+// ---------- state ----------
+const S = {
+  board: null as Board | null,
+  boards: [] as BoardSummary[],
+  view: { x: 0, y: 0, z: 1 },
+  selected: new Set<string>(),
+  edge: null as string | null,
+  connect: false,
+  connectFrom: null as string | null,
+  undo: [] as { board: string; removed: Removed }[],
+  busy: 0,
+};
+
+const byId = (id: string) => S.board?.pins.find((p) => p.id === id);
+
+// ---------- layout ----------
+const app = document.getElementById("app")!;
+app.innerHTML = `
+<div id="plane" tabindex="0" aria-label="Board">
+  <div id="world"><svg id="strings" aria-hidden="true"></svg><div id="pins"></div></div>
+  <div id="marquee" hidden></div>
+</div>
+<div class="hud hud-tl">
+  <button id="b-boards" title="Switch boards">${icons.boards}<span>Boards</span></button>
+  <h1 id="board-name" title="Click to rename"></h1>
+</div>
+<div class="hud hud-tr">
+  <button id="b-note" title="New note (N)">${icons.note}<span>Note</span></button>
+  <button id="b-link" title="Pin a web link">${icons.link}<span>Link</span></button>
+  <button id="b-image" title="Pin a picture">${icons.image}<span>Picture</span></button>
+  <button id="b-path" title="Pin a file or folder on this computer">${icons.file}<span>File</span></button>
+  <button id="b-folder" title="New folder (around the selected pins)">${icons.newFolder}<span>Folder</span></button>
+  <button id="b-connect" title="Connect two pins with string" aria-pressed="false">${icons.string}<span>String</span></button>
+  <button id="b-tray" title="Pins Claude added, waiting for a spot" hidden>${icons.claude}<span>From Claude</span><b id="tray-count"></b></button>
+  <button id="b-theme" title="Light / dark"></button>
+</div>
+<div class="hud hud-br">
+  <button id="z-out" title="Zoom out" aria-label="Zoom out">−</button>
+  <button id="z-level" title="100%">100%</button>
+  <button id="z-in" title="Zoom in" aria-label="Zoom in">+</button>
+  <button id="z-fit" title="Show everything" aria-label="Show everything">${icons.fit}</button>
+</div>
+<div id="hint-connect" class="hud hint" hidden>Click a pin, then the pin to tie it to. <button id="b-connect-done">Done</button></div>
+<div id="drop-hint" hidden><div>Drop to pin here</div></div>
+<input id="file-image" type="file" accept="image/*" multiple hidden />
+`;
+
+const plane = document.getElementById("plane")!;
+const world = document.getElementById("world")!;
+const pinsEl = document.getElementById("pins")!;
+const svg = document.getElementById("strings") as unknown as SVGSVGElement;
+const marquee = document.getElementById("marquee")!;
+const $ = (id: string) => document.getElementById(id)!;
+
+// ---------- view ----------
+const toWorld = (sx: number, sy: number) => {
+  const r = plane.getBoundingClientRect();
+  return { x: (sx - r.left - S.view.x) / S.view.z, y: (sy - r.top - S.view.y) / S.view.z };
+};
+const centre = () => toWorld(innerWidth / 2, innerHeight / 2);
+
+function applyView() {
+  const { x, y, z } = S.view;
+  world.style.transform = `translate(${x}px, ${y}px) scale(${z})`;
+  // The cork moves and scales with the board.
+  const tile = 220 * z;
+  plane.style.backgroundSize = `${tile}px ${tile}px, ${tile * 0.53}px ${tile * 0.53}px, ${tile * 0.31}px ${tile * 0.31}px, auto`;
+  plane.style.backgroundPosition = `${x}px ${y}px, ${x}px ${y}px, ${x}px ${y}px, 0 0`;
+  $("z-level").textContent = `${Math.round(z * 100)}%`;
+  if (S.board) {
+    try {
+      localStorage.setItem(`pb.view.${S.board.id}`, JSON.stringify(S.view));
+    } catch {}
+  }
+}
+
+function zoomAt(sx: number, sy: number, factor: number) {
+  const r = plane.getBoundingClientRect();
+  const z = Math.min(3, Math.max(0.15, S.view.z * factor));
+  const k = z / S.view.z;
+  S.view.x = sx - r.left - (sx - r.left - S.view.x) * k;
+  S.view.y = sy - r.top - (sy - r.top - S.view.y) * k;
+  S.view.z = z;
+  applyView();
+}
+
+function fit() {
+  const b = S.board;
+  const vis = b ? b.pins.filter((p) => !p.inbox && !hidden(p)) : [];
+  if (!vis.length) {
+    S.view = { x: 80, y: 90, z: 1 };
+    return applyView();
+  }
+  const rs = vis.map(rect);
+  const x0 = Math.min(...rs.map((r) => r.x)), y0 = Math.min(...rs.map((r) => r.y));
+  const x1 = Math.max(...rs.map((r) => r.x + r.w)), y1 = Math.max(...rs.map((r) => r.y + r.h));
+  const pw = plane.clientWidth, ph = plane.clientHeight;
+  const top = 70, pad = 40;
+  const z = Math.min(1.2, Math.max(0.2, Math.min((pw - pad * 2) / (x1 - x0), (ph - top - pad * 2) / (y1 - y0))));
+  S.view = { z, x: (pw - (x1 - x0) * z) / 2 - x0 * z, y: top + (ph - top - (y1 - y0) * z) / 2 - y0 * z };
+  applyView();
+}
+
+// ---------- geometry ----------
+function hidden(p: Pin): boolean {
+  let f = p.parent;
+  for (let i = 0; f && i < 64; i++) {
+    const fp = byId(f);
+    if (!fp) return false;
+    if (fp.folded) return true;
+    f = fp.parent;
+  }
+  return false;
+}
+
+function rect(p: Pin) {
+  if (p.kind === "folder") {
+    if (p.folded) return { x: p.x, y: p.y, w: FOLDED_W, h: FOLDED_H };
+    return { x: p.x, y: p.y, w: p.w, h: p.h ?? FOLDER_H };
+  }
+  const el = pinsEl.querySelector<HTMLElement>(`[data-id="${p.id}"]`);
+  return { x: p.x, y: p.y, w: p.w, h: el ? el.offsetHeight : 120 };
+}
+
+/** Where a pin's pushpin is (string ends there). Pins in a folded folder use the folder's. */
+function anchor(id: string): { x: number; y: number; id: string } | null {
+  let p = byId(id);
+  if (!p || p.inbox) return null;
+  for (let i = 0; i < 64 && hidden(p); i++) {
+    const f = byId(p.parent!);
+    if (!f) break;
+    p = f;
+  }
+  const w = p.kind === "folder" && p.folded ? FOLDED_W : p.w;
+  return { x: p.x + w / 2, y: p.y + 7, id: p.id };
+}
+
+function descendants(id: string): Pin[] {
+  const out: Pin[] = [];
+  const stack = [id];
+  while (stack.length) {
+    const f = stack.pop()!;
+    for (const p of S.board!.pins) if (p.parent === f) { out.push(p); if (p.kind === "folder") stack.push(p.id); }
+  }
+  return out;
+}
+
+function depth(p: Pin): number {
+  let d = 0, f = p.parent;
+  while (f && d < 64) { d++; f = byId(f)?.parent; }
+  return d;
+}
+
+/** Small tilt per pin, so paper doesn't look machine-placed. */
+function tilt(p: Pin): number {
+  if (p.kind !== "note" && p.kind !== "image") return 0;
+  let s = 0;
+  for (const c of p.id) s = (s * 31 + c.charCodeAt(0)) % 997;
+  return ((s % 25) - 12) / 10;
+}
+
+// ---------- rendering ----------
+const defaultColor: Record<Kind, string> = { note: "red", link: "blue", image: "green", file: "yellow", dir: "yellow", folder: "blue" };
+
+function domain(u?: string) {
+  try {
+    return new URL(u ?? "").hostname.replace(/^www\./, "");
+  } catch {
+    return u ?? "";
+  }
+}
+
+function baseName(p?: string) {
+  return (p ?? "").split(/[\\/]/).filter(Boolean).pop() ?? p ?? "";
+}
+
+function noteBody(p: Pin): string {
+  const lines = (p.text ?? "").split("\n");
+  let out = "";
+  lines.forEach((line, i) => {
+    const m = line.match(/^\s*[-*] \[( |x|X)\]\s?(.*)$/);
+    if (m) {
+      const id = `ck-${p.id}-${i}`;
+      out += `<div class="check"><input type="checkbox" id="${id}" data-line="${i}" ${m[1] !== " " ? "checked" : ""}/><label for="${id}">${esc(m[2])}</label></div>`;
+    } else {
+      out += `<div class="line">${esc(line) || "&nbsp;"}</div>`;
+    }
+  });
+  return out;
+}
+
+function inner(p: Pin): string {
+  const b = S.board!;
+  const claude = p.by === "claude" ? `<span class="by-claude" title="Pinned by Claude">${icons.claude}</span>` : "";
+  const pushpin = `<span class="pushpin c-${p.color ?? defaultColor[p.kind]}" data-pushpin title="Drag to tie string to another pin"></span>`;
+  switch (p.kind) {
+    case "note":
+      return `${pushpin}${claude}<div class="paper">${p.title ? `<div class="ttl">${esc(p.title)}</div>` : ""}<div class="body">${noteBody(p)}</div></div>`;
+    case "link":
+      return `${pushpin}${claude}<div class="card link"><div class="strip"><span class="ico">${icons.globe}</span><span>${esc(domain(p.url))}</span></div>
+        <div class="ttl">${esc(p.title || domain(p.url))}</div><div class="sub" title="${esc(p.url)}">${esc(p.url)}</div></div>`;
+    case "image": {
+      const src = p.asset ? assetUrlNow(b.id, p.asset) : p.url ?? "";
+      return `${pushpin}${claude}<figure class="polaroid"><img src="${esc(src)}" alt="${esc(p.title || p.asset || "picture")}" draggable="false" loading="lazy"/>
+        <figcaption>${esc(p.title || p.asset || domain(p.url))}</figcaption></figure>`;
+    }
+    case "file":
+    case "dir":
+      return `${pushpin}${claude}<div class="card tile ${p.kind}"><span class="big">${p.kind === "dir" ? icons.folder : icons.doc}</span>
+        <div><div class="ttl">${esc(p.title || baseName(p.path))}</div><div class="sub" title="${esc(p.path)}">${esc(p.path)}</div></div></div>`;
+    case "folder": {
+      const n = descendants(p.id).length;
+      if (p.folded) {
+        return `${pushpin}${claude}<div class="folder-card"><span class="big">${icons.folder}</span>
+          <div class="ttl">${esc(p.title || "Folder")}</div><div class="sub">${n} pin${n === 1 ? "" : "s"} inside</div>
+          <button class="unfold" data-unfold>Unfold</button></div>`;
+      }
+      return `${pushpin}<div class="window glass active frame">
+        <div class="title-bar" data-grab><div class="title-bar-text">${icons.dir}<span>${esc(p.title || "Folder")}</span><small>${n} pin${n === 1 ? "" : "s"}</small></div>
+          <div class="title-bar-controls"><button aria-label="Minimize" title="Fold" data-fold></button></div></div>
+        <div class="window-body"></div><span class="grip" data-grip title="Resize"></span></div>`;
+    }
+  }
+}
+
+const rendered = new Map<string, string>(); // pin id → render key
+
+function render() {
+  const b = S.board;
+  if (!b) return;
+  $("board-name").textContent = b.name;
+  document.title = `${b.name} — Pinboard`;
+  const keep = new Set<string>();
+  const vis = b.pins.filter((p) => !p.inbox && !hidden(p));
+  // Unfolded folders underneath, deeper ones above their parents; then the rest.
+  vis.sort((a, c) => {
+    const fa = a.kind === "folder" && !a.folded ? 0 : 1, fc = c.kind === "folder" && !c.folded ? 0 : 1;
+    return fa - fc || depth(a) - depth(c);
+  });
+  vis.forEach((p, i) => {
+    keep.add(p.id);
+    let el = pinsEl.querySelector<HTMLElement>(`[data-id="${p.id}"]`);
+    const key = JSON.stringify([p.updated, p.title, p.text, p.url, p.path, p.asset, p.color, p.folded, p.w, p.h, p.by, descendants(p.id).length]);
+    if (!el) {
+      el = h("div", { "data-id": p.id });
+      pinsEl.append(el);
+    }
+    if (rendered.get(p.id) !== key) {
+      el.innerHTML = inner(p);
+      rendered.set(p.id, key);
+    }
+    el.className = `pin k-${p.kind}${p.folded ? " folded" : ""}${S.selected.has(p.id) ? " selected" : ""}${S.connectFrom === p.id ? " connect-from" : ""}`;
+    el.dataset.color = p.color ?? defaultColor[p.kind];
+    place(el, p);
+    // Unfolded folders lie under the string; everything else on top of it.
+    el.style.zIndex = String(p.kind === "folder" && !p.folded ? i + 1 : 1000 + i);
+  });
+  for (const el of [...pinsEl.children] as HTMLElement[]) {
+    const id = el.dataset.id!;
+    if (!keep.has(id)) {
+      el.remove();
+      rendered.delete(id);
+    }
+  }
+  for (const id of [...S.selected]) if (!keep.has(id)) S.selected.delete(id);
+  drawStrings();
+  const inbox = b.pins.filter((p) => p.inbox);
+  $("b-tray").hidden = inbox.length === 0;
+  $("tray-count").textContent = String(inbox.length);
+  if (trayOpen) renderTray();
+}
+
+function place(el: HTMLElement, p: Pin) {
+  el.style.left = `${p.x}px`;
+  el.style.top = `${p.y}px`;
+  if (p.kind === "folder") {
+    el.style.width = `${p.folded ? FOLDED_W : p.w}px`;
+    el.style.height = `${p.folded ? FOLDED_H : p.h ?? FOLDER_H}px`;
+  } else {
+    el.style.width = `${p.w}px`;
+    el.style.height = "";
+  }
+  el.style.setProperty("--tilt", `${tilt(p)}deg`);
+}
+
+let rubber: { x1: number; y1: number; x2: number; y2: number } | null = null;
+
+function stringPath(a: { x: number; y: number }, b: { x: number; y: number }) {
+  const dx = b.x - a.x, dy = b.y - a.y;
+  const sag = Math.min(90, Math.hypot(dx, dy) * 0.18);
+  const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2 + sag;
+  return { d: `M${a.x},${a.y} Q${mx},${my} ${b.x},${b.y}`, mid: { x: (a.x + 2 * mx + b.x) / 4, y: (a.y + 2 * my + b.y) / 4 } };
+}
+
+function drawStrings() {
+  const b = S.board!;
+  const groups = new Map<string, { a: { x: number; y: number }; b: { x: number; y: number }; edges: Edge[] }>();
+  for (const e of b.edges) {
+    const a = anchor(e.from), c = anchor(e.to);
+    if (!a || !c || a.id === c.id) continue;
+    const key = [a.id, c.id].sort().join("|");
+    const g = groups.get(key) ?? { a, b: c, edges: [] };
+    g.edges.push(e);
+    groups.set(key, g);
+  }
+  let out = "";
+  for (const g of groups.values()) {
+    const { d, mid } = stringPath(g.a, g.b);
+    const sel = g.edges.some((e) => e.id === S.edge);
+    const ids = g.edges.map((e) => e.id).join(" ");
+    out += `<path class="hit" d="${d}" data-edges="${ids}"/><path class="shadow" d="${d}"/><path class="string${sel ? " sel" : ""}" d="${d}"/>`;
+    const labels = g.edges.map((e) => e.label).filter(Boolean) as string[];
+    const text = labels.length ? labels.join(", ") : g.edges.length > 1 ? `×${g.edges.length}` : "";
+    if (text) {
+      const w = Math.min(220, text.length * 7 + 18);
+      out += `<g class="tag" data-edges="${ids}" transform="translate(${mid.x - w / 2},${mid.y - 11})"><rect width="${w}" height="22" rx="11"/><text x="${w / 2}" y="15">${esc(text)}</text></g>`;
+    }
+  }
+  if (rubber) out += `<path class="string rubber" d="${stringPath({ x: rubber.x1, y: rubber.y1 }, { x: rubber.x2, y: rubber.y2 }).d}"/>`;
+  svg.innerHTML = out;
+  edgeTools();
+}
+
+/** The little "Remove string / Label" bar on a selected string. */
+function edgeTools() {
+  document.getElementById("edge-tools")?.remove();
+  if (!S.edge || !S.board) return;
+  const e = S.board.edges.find((x) => x.id === S.edge);
+  if (!e) return (S.edge = null);
+  const a = anchor(e.from), c = anchor(e.to);
+  if (!a || !c) return;
+  const { mid } = stringPath(a, c);
+  const bar = h("div", { id: "edge-tools", class: "hud" });
+  bar.innerHTML = `<button data-l>Label…</button><button data-r>Cut string</button>`;
+  bar.style.left = `${mid.x}px`;
+  bar.style.top = `${mid.y + 18}px`;
+  bar.querySelector("[data-r]")!.addEventListener("click", () => run(() => api.disconnect(S.board!.id, e.id)).then(() => (S.edge = null)));
+  bar.querySelector("[data-l]")!.addEventListener("click", async () => {
+    const v = await dialog("Label the string", [{ name: "label", label: "Label", value: e.label ?? "" }]);
+    if (v) run(() => api.connect(S.board!.id, e.from, e.to, v.label));
+  });
+  world.append(bar);
+}
+
+// ---------- talking to the backend ----------
+async function run<T extends { board: Board }>(f: () => Promise<T>): Promise<T | null> {
+  S.busy++;
+  try {
+    const r = await f();
+    setBoard(r.board);
+    return r;
+  } catch (err) {
+    toast(String(err), "error");
+    if (S.board) reload();
+    return null;
+  } finally {
+    S.busy--;
+  }
+}
+
+function setBoard(b: Board) {
+  const switched = S.board?.id !== b.id;
+  if (!switched && S.board && b.rev < S.board.rev) return; // an older answer
+  S.board = b;
+  if (switched) {
+    rendered.clear();
+    pinsEl.innerHTML = "";
+    S.selected.clear();
+    S.edge = null;
+    try {
+      localStorage.setItem("pb.board", b.id);
+    } catch {}
+  }
+  render();
+  if (switched) {
+    let v: typeof S.view | null = null;
+    try {
+      v = JSON.parse(localStorage.getItem(`pb.view.${b.id}`) ?? "null");
+    } catch {}
+    if (v && Number.isFinite(v.z)) {
+      S.view = v;
+      applyView();
+    } else requestAnimationFrame(fit);
+  }
+}
+
+async function reload() {
+  if (!S.board) return;
+  try {
+    const b = await api.openBoard(S.board.id);
+    if (b.rev !== S.board.rev || b.id !== S.board.id) setBoard(b);
+  } catch (err) {
+    toast(String(err), "error");
+  }
+}
+
+async function openBoard(id?: string) {
+  try {
+    setBoard(await api.openBoard(id));
+    refreshBoards();
+  } catch (err) {
+    toast(String(err), "error");
+  }
+}
+
+async function refreshBoards() {
+  try {
+    S.boards = await api.listBoards();
+    if (boardsOpen) renderBoards();
+  } catch {}
+}
+
+// ---------- adding things ----------
+async function addNote(at = centre(), parent?: string) {
+  const r = await run(() => api.addPin(S.board!.id, { kind: "note", text: "", x: at.x - 110, y: at.y - 60, parent }));
+  if (r?.pin) {
+    select([r.pin.id]);
+    requestAnimationFrame(() => editNote(r.pin!.id));
+  }
+}
+
+async function addLink(at = centre(), url = "") {
+  const v = await dialog("Pin a web link", [
+    { name: "url", label: "Address", type: "url", value: url, placeholder: "https://…" },
+    { name: "title", label: "Title (optional)" },
+  ], "Pin");
+  if (!v || !v.url.trim()) return;
+  const u = /^[a-z][a-z0-9+.-]*:/i.test(v.url.trim()) ? v.url.trim() : `https://${v.url.trim()}`;
+  run(() => api.addPin(S.board!.id, { kind: "link", url: u, title: v.title, x: at.x - 130, y: at.y - 50 }));
+}
+
+async function addPath(at = centre()) {
+  const v = await dialog("Pin a file or folder", [
+    { name: "path", label: "Path on this computer", placeholder: "/home/you/Projects/thing  or  C:\\Users\\you\\file.pdf" },
+  ], "Pin", "Tip: you can also drop files and folders onto the board.");
+  if (!v || !v.path.trim()) return;
+  run(() => api.addPaths(S.board!.id, [v.path.trim()], at.x - 120, at.y - 40));
+}
+
+function readAsDataUrl(f: Blob): Promise<string> {
+  return new Promise((res, rej) => {
+    const r = new FileReader();
+    r.onload = () => res(String(r.result));
+    r.onerror = () => rej(r.error);
+    r.readAsDataURL(f);
+  });
+}
+
+async function addImages(files: File[], at = centre()) {
+  let i = 0;
+  for (const f of files) {
+    if (!f.type.startsWith("image/")) continue;
+    const data = await readAsDataUrl(f);
+    await run(() => api.importImage(S.board!.id, f.name || "pasted.png", data, at.x - 130 + i * 30, at.y - 100 + i * 30));
+    i++;
+  }
+}
+
+async function newFolder() {
+  const ids = topLevel([...S.selected]);
+  const v = await dialog(ids.length ? `Folder for ${ids.length} pin${ids.length === 1 ? "" : "s"}` : "New folder", [{ name: "name", label: "Name", value: "" }], "Make folder");
+  if (!v || !v.name.trim()) return;
+  const c = centre();
+  const r = await run(() => api.makeFolder(S.board!.id, v.name.trim(), ids, c.x - 240, c.y - 160));
+  if (r?.pin) select([r.pin.id]);
+}
+
+// ---------- selection, editing ----------
+function select(ids: string[], add = false) {
+  if (!add) S.selected.clear();
+  for (const id of ids) S.selected.add(id);
+  S.edge = null;
+  for (const el of pinsEl.children as HTMLCollectionOf<HTMLElement>) el.classList.toggle("selected", S.selected.has(el.dataset.id!));
+  edgeTools();
+  svg.querySelectorAll(".string.sel").forEach((x) => x.classList.remove("sel"));
+}
+
+/** Selected pins minus those whose folder is selected too (the folder takes them along). */
+function topLevel(ids: string[]): string[] {
+  const set = new Set(ids);
+  return ids.filter((id) => {
+    let f = byId(id)?.parent;
+    while (f) {
+      if (set.has(f)) return false;
+      f = byId(f)?.parent;
+    }
+    return true;
+  });
+}
+
+function editNote(id: string) {
+  const p = byId(id);
+  const el = pinsEl.querySelector<HTMLElement>(`[data-id="${id}"] .paper`);
+  if (!p || !el) return;
+  const ta = h("textarea", { class: "note-edit", "aria-label": "Note text", placeholder: "Write here.  - [ ] makes a checkbox" });
+  ta.value = p.text ?? "";
+  el.querySelector(".body")!.replaceWith(ta);
+  ta.focus();
+  const grow = () => {
+    ta.style.height = "auto";
+    ta.style.height = `${Math.max(90, ta.scrollHeight)}px`;
+  };
+  grow();
+  ta.addEventListener("input", grow);
+  let done = false;
+  const finish = (save: boolean) => {
+    if (done) return;
+    done = true;
+    rendered.delete(id);
+    if (save && ta.value !== (p.text ?? "")) run(() => api.updatePin(S.board!.id, id, { text: ta.value }));
+    else if (!save && !p.text && !p.title) run(() => api.removePins(S.board!.id, [id]));
+    else render();
+  };
+  ta.addEventListener("blur", () => finish(true));
+  ta.addEventListener("keydown", (e) => {
+    e.stopPropagation();
+    if (e.key === "Escape") finish(false);
+    if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) finish(true);
+  });
+  ta.addEventListener("pointerdown", (e) => e.stopPropagation());
+}
+
+async function editPin(id: string) {
+  const p = byId(id);
+  if (!p) return;
+  const f = [{ name: "title", label: p.kind === "folder" ? "Name" : "Title", value: p.title ?? "" }];
+  if (p.kind === "note") f.push({ name: "text", label: "Text", value: p.text ?? "", type: "textarea" } as any);
+  if (p.kind === "link" || (p.kind === "image" && !p.asset)) f.push({ name: "url", label: "Address", value: p.url ?? "" });
+  if (p.kind === "file" || p.kind === "dir") f.push({ name: "path", label: "Path", value: p.path ?? "" });
+  const v = await dialog(`Edit ${p.kind}`, f, "Save");
+  if (v) run(() => api.updatePin(S.board!.id, id, v));
+}
+
+async function removeSelected() {
+  const ids = [...S.selected];
+  if (!ids.length || !S.board) return;
+  const board = S.board.id;
+  const r = await run(() => api.removePins(board, ids));
+  if (r) {
+    S.undo.push({ board, removed: r.removed });
+    if (S.undo.length > 30) S.undo.shift();
+    toast(`Removed ${ids.length === 1 ? `"${label(r.removed.pins.find((p) => p.id === ids[0]))}"` : `${ids.length} pins`}`, "info", { label: "Undo", run: undo });
+  }
+}
+
+function label(p?: Pin) {
+  if (!p) return "";
+  return p.title || (p.text ?? "").split("\n").find((l) => l.trim())?.replace(/^\s*[-*] \[.\]\s?/, "").slice(0, 40) || domain(p.url) || baseName(p.path) || p.asset || p.kind;
+}
+
+async function undo() {
+  const u = S.undo.pop();
+  if (!u) return;
+  if (S.board?.id !== u.board) await openBoard(u.board);
+  run(() => api.restore(u.board, u.removed));
+}
+
+async function toggleCheck(id: string, line: number, on: boolean) {
+  const p = byId(id);
+  if (!p) return;
+  const lines = (p.text ?? "").split("\n");
+  lines[line] = lines[line].replace(/\[( |x|X)\]/, on ? "[x]" : "[ ]");
+  run(() => api.updatePin(S.board!.id, id, { text: lines.join("\n") }));
+}
+
+function openPin(id: string) {
+  const p = byId(id);
+  if (!p) return;
+  if (p.kind === "note") return editNote(id);
+  if (p.kind === "folder") return run(() => api.fold(S.board!.id, id, !p.folded));
+  api.openPin(S.board!.id, id).catch((e) => toast(String(e), "error"));
+}
+
+function pinMenu(id: string, x: number, y: number) {
+  const p = byId(id);
+  if (!p) return;
+  if (!S.selected.has(id)) select([id]);
+  const b = S.board!.id;
+  const swatches = `<span class="mi-icon"></span><span class="swatches">${COLORS.map((c) => `<button class="sw c-${c}" data-c="${c}" title="${c}" aria-label="${c}"></button>`).join("")}</span>`;
+  const items = [
+    p.kind === "note" ? { label: "Edit text", icon: icons.note, run: () => editNote(id) } : null,
+    p.kind === "link" ? { label: "Open link", icon: icons.link, run: () => openPin(id) } : null,
+    p.kind === "file" || p.kind === "dir" || p.kind === "image" ? { label: "Open", icon: p.kind === "dir" ? icons.dir : icons.file, run: () => openPin(id) } : null,
+    (p.kind === "file" || p.kind === "image") && inTauri ? { label: "Show in folder", icon: icons.dir, run: () => api.revealPin(b, id).catch((e) => toast(String(e), "error")) } : null,
+    p.kind === "folder" ? { label: p.folded ? "Unfold" : "Fold", icon: icons.dir, run: () => run(() => api.fold(b, id, !p.folded)) } : null,
+    { label: "Edit…", run: () => editPin(id) },
+    { label: "String to…", icon: icons.string, run: () => startConnect(id) },
+    p.parent ? { label: "Take out of folder", run: () => run(() => api.setParent(b, id, null)) } : null,
+    S.selected.size > 1 ? { label: `Folder around ${S.selected.size} pins…`, icon: icons.newFolder, run: newFolder } : null,
+    { divider: true },
+    { html: swatches },
+    { divider: true },
+    { label: S.selected.size > 1 ? `Remove ${S.selected.size} pins` : "Remove", run: removeSelected },
+  ].filter(Boolean) as any[];
+  const ul = menu(x, y, items);
+  ul.querySelectorAll<HTMLButtonElement>(".sw").forEach((s) =>
+    s.addEventListener("click", () => {
+      closeMenu();
+      for (const sid of S.selected) run(() => api.updatePin(b, sid, { color: s.dataset.c }));
+    }),
+  );
+}
+
+function planeMenu(x: number, y: number) {
+  const at = toWorld(x, y);
+  menu(x, y, [
+    { label: "Note here", icon: icons.note, run: () => addNote(at) },
+    { label: "Link here…", icon: icons.link, run: () => addLink(at) },
+    { label: "Picture…", icon: icons.image, run: () => pickImages(at) },
+    { label: "File or folder…", icon: icons.file, run: () => addPath(at) },
+    { label: "Folder here…", icon: icons.newFolder, run: async () => {
+      const v = await dialog("New folder", [{ name: "name", label: "Name" }], "Make folder");
+      if (v?.name.trim()) run(() => api.makeFolder(S.board!.id, v.name.trim(), [], at.x, at.y));
+    } },
+    { divider: true },
+    { label: "Show everything", icon: icons.fit, run: fit },
+    S.undo.length ? { label: "Undo remove", run: undo } : { label: "Undo remove", disabled: true },
+  ]);
+}
+
+let pickAt = centre();
+function pickImages(at = centre()) {
+  pickAt = at;
+  ($("file-image") as HTMLInputElement).click();
+}
+$("file-image").addEventListener("change", (e) => {
+  const input = e.target as HTMLInputElement;
+  addImages([...(input.files ?? [])], pickAt);
+  input.value = "";
+});
+
+// ---------- connect mode ----------
+function startConnect(from?: string) {
+  S.connect = true;
+  S.connectFrom = from ?? null;
+  $("b-connect").setAttribute("aria-pressed", "true");
+  $("hint-connect").hidden = false;
+  render();
+}
+function stopConnect() {
+  S.connect = false;
+  S.connectFrom = null;
+  $("b-connect").setAttribute("aria-pressed", "false");
+  $("hint-connect").hidden = true;
+  render();
+}
+function connectClick(id: string) {
+  if (!S.connectFrom) {
+    S.connectFrom = id;
+    return render();
+  }
+  if (S.connectFrom !== id) {
+    const from = S.connectFrom;
+    run(() => api.connect(S.board!.id, from, id));
+  }
+  S.connectFrom = null;
+  render();
+}
+
+// ---------- pointer handling ----------
+type Drag =
+  | { kind: "pan"; sx: number; sy: number; vx: number; vy: number }
+  | { kind: "pins"; sx: number; sy: number; start: Map<string, { x: number; y: number }>; moved: boolean; id: string }
+  | { kind: "string"; from: string }
+  | { kind: "resize"; id: string; sx: number; sy: number; w: number; h: number }
+  | { kind: "box"; sx: number; sy: number; add: boolean };
+
+let drag: Drag | null = null;
+const pointers = new Map<number, { x: number; y: number }>();
+let pinch: { d: number; z: number; cx: number; cy: number } | null = null;
+let longPress = 0;
+let lastClick = { id: "", t: 0 };
+
+function interactive(t: EventTarget | null) {
+  return t instanceof Element && !!t.closest("input, textarea, a, select, label, [contenteditable], .title-bar-controls button, [data-unfold]");
+}
+
+plane.addEventListener("pointerdown", (e) => {
+  closeMenu();
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (pointers.size === 2) {
+    // Two fingers: pinch to zoom (and stop whatever one finger started).
+    const [a, b] = [...pointers.values()];
+    pinch = { d: Math.hypot(a.x - b.x, a.y - b.y), z: S.view.z, cx: (a.x + b.x) / 2, cy: (a.y + b.y) / 2 };
+    drag = { kind: "pan", sx: pinch.cx, sy: pinch.cy, vx: S.view.x, vy: S.view.y };
+    clearTimeout(longPress);
+    return;
+  }
+  if (e.button === 2 || interactive(e.target)) return;
+  const t = e.target as Element;
+  const hit = t.closest?.("path.hit, g.tag") as SVGElement | null;
+  if (hit) {
+    S.edge = hit.dataset.edges!.split(" ")[0];
+    S.selected.clear();
+    render();
+    return;
+  }
+  const pinEl = t.closest?.(".pin") as HTMLElement | null;
+  const id = pinEl?.dataset.id;
+  plane.setPointerCapture(e.pointerId);
+  if (id && S.connect) {
+    connectClick(id);
+    return;
+  }
+  if (id && t.closest("[data-grip]")) {
+    const p = byId(id)!;
+    drag = { kind: "resize", id, sx: e.clientX, sy: e.clientY, w: p.w, h: p.h ?? FOLDER_H };
+    return;
+  }
+  if (id && t.closest("[data-pushpin]") && e.pointerType === "mouse") {
+    drag = { kind: "string", from: id };
+    return;
+  }
+  if (id) {
+    const p = byId(id)!;
+    // Unfolded folders are grabbed by the title bar; their middle is board space.
+    if (p.kind === "folder" && !p.folded && !t.closest("[data-grab]")) {
+      startPanOrBox(e);
+      return;
+    }
+    if (!S.selected.has(id)) select([id], e.shiftKey || e.ctrlKey || e.metaKey);
+    else if (e.shiftKey || e.ctrlKey || e.metaKey) {
+      S.selected.delete(id);
+      select([...S.selected]);
+      return;
+    }
+    const start = new Map<string, { x: number; y: number }>();
+    const moving = new Set<string>();
+    for (const sid of topLevel([...S.selected])) {
+      moving.add(sid);
+      const sp = byId(sid);
+      if (sp?.kind === "folder") descendants(sid).forEach((k) => moving.add(k.id));
+    }
+    for (const mid of moving) {
+      const mp = byId(mid);
+      if (mp) start.set(mid, { x: mp.x, y: mp.y });
+    }
+    drag = { kind: "pins", sx: e.clientX, sy: e.clientY, start, moved: false, id };
+    if (e.pointerType !== "mouse") {
+      longPress = window.setTimeout(() => {
+        if (drag?.kind === "pins" && !drag.moved) {
+          drag = null;
+          pinMenu(id, e.clientX, e.clientY);
+        }
+      }, 550);
+    }
+    return;
+  }
+  startPanOrBox(e);
+});
+
+function startPanOrBox(e: PointerEvent) {
+  if (e.shiftKey) {
+    drag = { kind: "box", sx: e.clientX, sy: e.clientY, add: true };
+    return;
+  }
+  if (!S.connect) select([]);
+  drag = { kind: "pan", sx: e.clientX, sy: e.clientY, vx: S.view.x, vy: S.view.y };
+  if (e.pointerType !== "mouse") {
+    longPress = window.setTimeout(() => {
+      if (drag?.kind === "pan" && Math.hypot(S.view.x - drag.vx, S.view.y - drag.vy) < 6) {
+        drag = null;
+        planeMenu(e.clientX, e.clientY);
+      }
+    }, 550);
+  }
+}
+
+plane.addEventListener("pointermove", (e) => {
+  if (pointers.has(e.pointerId)) pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (pinch && pointers.size >= 2) {
+    const [a, b] = [...pointers.values()];
+    const d = Math.hypot(a.x - b.x, a.y - b.y);
+    const cx = (a.x + b.x) / 2, cy = (a.y + b.y) / 2;
+    const factor = (pinch.z * (d / pinch.d)) / S.view.z;
+    S.view.x += cx - pinch.cx;
+    S.view.y += cy - pinch.cy;
+    pinch.cx = cx;
+    pinch.cy = cy;
+    zoomAt(cx, cy, factor);
+    return;
+  }
+  if (!drag) return;
+  const z = S.view.z;
+  switch (drag.kind) {
+    case "pan":
+      S.view.x = drag.vx + e.clientX - drag.sx;
+      S.view.y = drag.vy + e.clientY - drag.sy;
+      if (Math.hypot(e.clientX - drag.sx, e.clientY - drag.sy) > 6) clearTimeout(longPress);
+      applyView();
+      break;
+    case "pins": {
+      const dx = (e.clientX - drag.sx) / z, dy = (e.clientY - drag.sy) / z;
+      if (!drag.moved && Math.hypot(dx * z, dy * z) < 4) return;
+      drag.moved = true;
+      clearTimeout(longPress);
+      for (const [id, s] of drag.start) {
+        const p = byId(id);
+        if (!p) continue;
+        p.x = Math.round(s.x + dx);
+        p.y = Math.round(s.y + dy);
+        const el = pinsEl.querySelector<HTMLElement>(`[data-id="${id}"]`);
+        if (el) {
+          place(el, p);
+          el.classList.add("dragging");
+        }
+      }
+      highlightDrop(e.clientX, e.clientY, drag.id);
+      drawStrings();
+      break;
+    }
+    case "string": {
+      const a = anchor(drag.from)!;
+      const w = toWorld(e.clientX, e.clientY);
+      rubber = { x1: a.x, y1: a.y, x2: w.x, y2: w.y };
+      drawStrings();
+      break;
+    }
+    case "resize": {
+      const p = byId(drag.id)!;
+      p.w = Math.max(220, Math.round(drag.w + (e.clientX - drag.sx) / z));
+      p.h = Math.max(140, Math.round(drag.h + (e.clientY - drag.sy) / z));
+      place(pinsEl.querySelector<HTMLElement>(`[data-id="${drag.id}"]`)!, p);
+      drawStrings();
+      break;
+    }
+    case "box": {
+      const x = Math.min(e.clientX, drag.sx), y = Math.min(e.clientY, drag.sy);
+      Object.assign(marquee.style, { left: `${x}px`, top: `${y}px`, width: `${Math.abs(e.clientX - drag.sx)}px`, height: `${Math.abs(e.clientY - drag.sy)}px` });
+      marquee.hidden = false;
+      break;
+    }
+  }
+});
+
+/** The unfolded folder (or folded folder card) under the pointer, for dropping into. */
+function dropFolder(sx: number, sy: number, dragged: string): Pin | null {
+  const w = toWorld(sx, sy);
+  const banned = new Set([dragged, ...descendants(dragged).map((p) => p.id), ...S.selected]);
+  const hits = S.board!.pins.filter((p) => p.kind === "folder" && !p.inbox && !hidden(p) && !banned.has(p.id)).filter((p) => {
+    const r = rect(p);
+    return w.x >= r.x && w.x <= r.x + r.w && w.y >= r.y && w.y <= r.y + r.h;
+  });
+  hits.sort((a, b) => depth(b) - depth(a));
+  return hits[0] ?? null;
+}
+
+function highlightDrop(sx: number, sy: number, dragged: string) {
+  const f = dropFolder(sx, sy, dragged);
+  pinsEl.querySelectorAll(".drop-target").forEach((x) => x.classList.remove("drop-target"));
+  if (f && f.id !== byId(dragged)?.parent) pinsEl.querySelector(`[data-id="${f.id}"]`)?.classList.add("drop-target");
+}
+
+plane.addEventListener("pointerup", async (e) => {
+  pointers.delete(e.pointerId);
+  if (pointers.size < 2) pinch = null;
+  clearTimeout(longPress);
+  const d = drag;
+  drag = null;
+  if (!d || !S.board) return;
+  const b = S.board.id;
+  switch (d.kind) {
+    case "pins": {
+      pinsEl.querySelectorAll(".dragging, .drop-target").forEach((x) => x.classList.remove("dragging", "drop-target"));
+      if (!d.moved) {
+        const now = Date.now();
+        if (lastClick.id === d.id && now - lastClick.t < 400) {
+          lastClick = { id: "", t: 0 };
+          openPin(d.id);
+        } else lastClick = { id: d.id, t: now };
+        return;
+      }
+      const roots = topLevel([...S.selected]).filter((id) => d.start.has(id));
+      const moves = roots.map((id) => ({ id, x: d.start.get(id)!.x + Math.round((e.clientX - d.sx) / S.view.z), y: d.start.get(id)!.y + Math.round((e.clientY - d.sy) / S.view.z) }));
+      const target = dropFolder(e.clientX, e.clientY, d.id);
+      const r = await run(() => api.movePins(b, moves));
+      if (!r) return;
+      // Into a folder, or out of the one it was in.
+      for (const id of roots) {
+        const p = byId(id);
+        if (!p) continue;
+        if (target && target.id !== p.parent) await run(() => api.setParent(b, id, target.id));
+        else if (!target && p.parent) await run(() => api.setParent(b, id, null));
+      }
+      break;
+    }
+    case "string": {
+      rubber = null;
+      const el = document.elementFromPoint(e.clientX, e.clientY)?.closest(".pin") as HTMLElement | null;
+      const to = el?.dataset.id;
+      if (to && to !== d.from) run(() => api.connect(b, d.from, to));
+      else drawStrings();
+      break;
+    }
+    case "resize": {
+      const p = byId(d.id)!;
+      run(() => api.updatePin(b, d.id, { w: p.w, h: p.h }));
+      break;
+    }
+    case "box": {
+      marquee.hidden = true;
+      const a = toWorld(Math.min(e.clientX, d.sx), Math.min(e.clientY, d.sy));
+      const c = toWorld(Math.max(e.clientX, d.sx), Math.max(e.clientY, d.sy));
+      const ids = S.board.pins
+        .filter((p) => !p.inbox && !hidden(p))
+        .filter((p) => {
+          const r = rect(p);
+          return r.x >= a.x && r.y >= a.y && r.x + r.w <= c.x && r.y + r.h <= c.y;
+        })
+        .map((p) => p.id);
+      select(ids, d.add);
+      break;
+    }
+  }
+});
+
+plane.addEventListener("pointercancel", (e) => {
+  pointers.delete(e.pointerId);
+  pinch = null;
+  drag = null;
+  rubber = null;
+  marquee.hidden = true;
+  clearTimeout(longPress);
+});
+
+plane.addEventListener("wheel", (e) => {
+  if ((e.target as Element).closest?.("textarea")) return;
+  e.preventDefault();
+  if (e.shiftKey && !e.ctrlKey) {
+    S.view.x -= e.deltaY || e.deltaX;
+    return applyView();
+  }
+  const delta = e.deltaMode === 1 ? e.deltaY * 33 : e.deltaY;
+  zoomAt(e.clientX, e.clientY, Math.exp(-delta * (e.ctrlKey ? 0.01 : 0.0015)));
+}, { passive: false });
+
+plane.addEventListener("contextmenu", (e) => {
+  e.preventDefault();
+  if (interactive(e.target)) return;
+  const id = ((e.target as Element).closest(".pin") as HTMLElement | null)?.dataset.id;
+  if (id) pinMenu(id, e.clientX, e.clientY);
+  else planeMenu(e.clientX, e.clientY);
+});
+
+// Clicks inside cards: checkboxes, fold buttons, links.
+pinsEl.addEventListener("change", (e) => {
+  const t = e.target as HTMLInputElement;
+  if (t.type === "checkbox" && t.dataset.line) {
+    const id = (t.closest(".pin") as HTMLElement).dataset.id!;
+    toggleCheck(id, Number(t.dataset.line), t.checked);
+  }
+});
+pinsEl.addEventListener("click", (e) => {
+  const t = e.target as Element;
+  const id = (t.closest(".pin") as HTMLElement | null)?.dataset.id;
+  if (!id) return;
+  if (t.closest("[data-fold]")) run(() => api.fold(S.board!.id, id, true));
+  if (t.closest("[data-unfold]")) run(() => api.fold(S.board!.id, id, false));
+});
+
+// ---------- keyboard, paste ----------
+document.addEventListener("keydown", (e) => {
+  if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+  if (e.key === "Escape") {
+    closeMenu();
+    closeDialog();
+    if (S.connect) stopConnect();
+    else if (boardsOpen) toggleBoards(false);
+    else if (trayOpen) toggleTray(false);
+    else select([]);
+  } else if ((e.key === "Delete" || e.key === "Backspace") && S.selected.size) {
+    e.preventDefault();
+    removeSelected();
+  } else if (e.key === "Delete" && S.edge) {
+    const id = S.edge;
+    run(() => api.disconnect(S.board!.id, id));
+  } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
+    e.preventDefault();
+    undo();
+  } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a") {
+    e.preventDefault();
+    select(S.board!.pins.filter((p) => !p.inbox && !hidden(p)).map((p) => p.id));
+  } else if (e.key === "n" && !e.ctrlKey && !e.metaKey) {
+    addNote();
+  } else if (e.key === "Enter" && S.selected.size === 1) {
+    openPin([...S.selected][0]);
+  } else if (e.key === "0" && (e.ctrlKey || e.metaKey)) {
+    e.preventDefault();
+    fit();
+  } else if ((e.key === "+" || e.key === "=") && (e.ctrlKey || e.metaKey)) {
+    e.preventDefault();
+    zoomAt(innerWidth / 2, innerHeight / 2, 1.2);
+  } else if (e.key === "-" && (e.ctrlKey || e.metaKey)) {
+    e.preventDefault();
+    zoomAt(innerWidth / 2, innerHeight / 2, 1 / 1.2);
+  }
+});
+
+document.addEventListener("paste", async (e) => {
+  if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || !S.board) return;
+  const files = [...(e.clipboardData?.files ?? [])].filter((f) => f.type.startsWith("image/"));
+  if (files.length) {
+    e.preventDefault();
+    return addImages(files);
+  }
+  const text = e.clipboardData?.getData("text/plain")?.trim();
+  if (!text) return;
+  e.preventDefault();
+  const at = centre();
+  if (/^https?:\/\/\S+$/i.test(text)) run(() => api.addPin(S.board!.id, { kind: "link", url: text, x: at.x - 130, y: at.y - 50 }));
+  else if (/^(\/|~\/|[A-Za-z]:\\)\S/.test(text) && !text.includes("\n")) run(() => api.addPaths(S.board!.id, [text], at.x - 120, at.y - 40));
+  else run(() => api.addPin(S.board!.id, { kind: "note", text, x: at.x - 110, y: at.y - 60 }));
+});
+
+// Files dragged in from the desktop.
+onFileDrop(
+  (paths, x, y) => {
+    if (!S.board) return;
+    const at = toWorld(x, y);
+    const f = dropFolder(x, y, "");
+    run(() => api.addPaths(S.board!.id, paths, at.x - 120, at.y - 40, f?.id));
+  },
+  (on) => ($("drop-hint").hidden = !on),
+);
+// Browsers (and runtimes without native drop events): pictures only.
+plane.addEventListener("dragover", (e) => e.preventDefault());
+plane.addEventListener("drop", (e) => {
+  e.preventDefault();
+  if (inTauri) return;
+  const files = [...(e.dataTransfer?.files ?? [])];
+  if (files.length) addImages(files, toWorld(e.clientX, e.clientY));
+  const url = e.dataTransfer?.getData("text/uri-list");
+  if (!files.length && url) {
+    const at = toWorld(e.clientX, e.clientY);
+    run(() => api.addPin(S.board!.id, { kind: "link", url: url.split("\n")[0], x: at.x - 130, y: at.y - 50 }));
+  }
+});
+
+// ---------- boards panel ----------
+let boardsOpen = false;
+const boardsWin = h("div", { id: "boards", class: "window glass active pb-panel", hidden: "" });
+document.body.append(boardsWin);
+
+function toggleBoards(on = !boardsOpen) {
+  boardsOpen = on;
+  boardsWin.hidden = !on;
+  $("b-boards").setAttribute("aria-expanded", String(on));
+  if (on) {
+    toggleTray(false);
+    refreshBoards().then(renderBoards);
+    renderBoards();
+  }
+}
+
+function renderBoards() {
+  const cur = S.board?.id;
+  boardsWin.innerHTML = `
+    <div class="title-bar"><div class="title-bar-text">Boards</div>
+      <div class="title-bar-controls"><button aria-label="Close" data-x></button></div></div>
+    <div class="window-body">
+      <ul class="board-list" role="listbox" aria-label="Boards">
+        ${S.boards.map((b) => `<li role="option" aria-selected="${b.id === cur}" data-id="${esc(b.id)}">
+          <span class="bl-icon">${icons.boards}</span>
+          <span class="bl-name">${esc(b.name)}${b.default ? ` <small>(default)</small>` : ""}</span>
+          <span class="bl-count">${b.pins}${b.inbox ? ` <b title="waiting from Claude">+${b.inbox}</b>` : ""}</span></li>`).join("")}
+      </ul>
+      <form class="bl-new"><input name="n" placeholder="New board name" aria-label="New board name"/><button>Make board</button></form>
+      <div class="bl-actions"><button data-a="rename">Rename</button><button data-a="default">Make default</button><button data-a="delete">Delete…</button></div>
+    </div>`;
+  boardsWin.querySelector("[data-x]")!.addEventListener("click", () => toggleBoards(false));
+  boardsWin.querySelectorAll<HTMLElement>("li[data-id]").forEach((li) =>
+    li.addEventListener("click", () => {
+      openBoard(li.dataset.id);
+      toggleBoards(false);
+    }),
+  );
+  boardsWin.querySelector("form")!.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const name = ((e.target as HTMLFormElement).n as HTMLInputElement).value.trim();
+    if (!name) return;
+    try {
+      const b = await api.createBoard(name);
+      setBoard(b);
+      refreshBoards();
+      toggleBoards(false);
+    } catch (err) {
+      toast(String(err), "error");
+    }
+  });
+  boardsWin.querySelectorAll<HTMLButtonElement>("[data-a]").forEach((btn) =>
+    btn.addEventListener("click", async () => {
+      const b = S.board;
+      if (!b) return;
+      if (btn.dataset.a === "rename") renameBoard();
+      if (btn.dataset.a === "default") {
+        await api.setDefaultBoard(b.id).catch((e) => toast(String(e), "error"));
+        refreshBoards();
+      }
+      if (btn.dataset.a === "delete") {
+        if (!(await confirmBox("Delete board", `Move "${b.name}" to the trash folder? Its pins go with it.`, "Delete"))) return;
+        try {
+          await api.deleteBoard(b.id);
+          S.board = null;
+          await openBoard();
+          refreshBoards();
+        } catch (err) {
+          toast(String(err), "error");
+        }
+      }
+    }),
+  );
+}
+
+async function renameBoard() {
+  const b = S.board;
+  if (!b) return;
+  const v = await dialog("Rename board", [{ name: "name", label: "Name", value: b.name }], "Rename");
+  if (!v?.name.trim()) return;
+  try {
+    setBoard(await api.renameBoard(b.id, v.name.trim()));
+    refreshBoards();
+  } catch (err) {
+    toast(String(err), "error");
+  }
+}
+
+// ---------- Claude's tray ----------
+let trayOpen = false;
+const trayWin = h("div", { id: "tray", class: "window glass active pb-panel", hidden: "" });
+document.body.append(trayWin);
+
+function toggleTray(on = !trayOpen) {
+  trayOpen = on;
+  trayWin.hidden = !on;
+  if (on) {
+    toggleBoards(false);
+    renderTray();
+  }
+}
+
+function renderTray() {
+  const pins = S.board?.pins.filter((p) => p.inbox) ?? [];
+  if (!pins.length && trayOpen) {
+    toggleTray(false);
+    return;
+  }
+  trayWin.innerHTML = `
+    <div class="title-bar"><div class="title-bar-text">From Claude</div>
+      <div class="title-bar-controls"><button aria-label="Close" data-x></button></div></div>
+    <div class="window-body">
+      <p class="tray-hint">Claude pinned these. Drag one onto the board, or place them all.</p>
+      <ul class="tray-list">${pins.map((p) => `<li draggable="true" data-id="${p.id}">
+        <span class="mi-icon">${icons[p.kind === "folder" ? "dir" : p.kind] ?? ""}</span>
+        <span class="tl-label">${esc(label(p))}</span>
+        <button data-place="${p.id}">Place</button><button data-drop="${p.id}" aria-label="Discard" title="Discard">✕</button></li>`).join("")}</ul>
+      <section class="dlg-buttons"><button data-all>Place all</button></section>
+    </div>`;
+  trayWin.querySelector("[data-x]")!.addEventListener("click", () => toggleTray(false));
+  const placeAt = (ids: string[], at: { x: number; y: number }) =>
+    run(() => api.movePins(S.board!.id, ids.map((id, i) => ({ id, x: at.x - 110 + (i % 4) * 250, y: at.y - 60 + Math.floor(i / 4) * 190 }))));
+  trayWin.querySelectorAll<HTMLElement>("[data-place]").forEach((b) => b.addEventListener("click", () => placeAt([b.dataset.place!], centre())));
+  trayWin.querySelectorAll<HTMLElement>("[data-drop]").forEach((b) => b.addEventListener("click", () => run(() => api.removePins(S.board!.id, [b.dataset.drop!]))));
+  trayWin.querySelector("[data-all]")!.addEventListener("click", () => placeAt(pins.map((p) => p.id), centre()));
+  trayWin.querySelectorAll<HTMLElement>("li[draggable]").forEach((li) =>
+    li.addEventListener("dragstart", (e) => e.dataTransfer?.setData("application/x-pin", li.dataset.id!)),
+  );
+}
+plane.addEventListener("drop", (e) => {
+  const id = e.dataTransfer?.getData("application/x-pin");
+  if (id) {
+    const at = toWorld(e.clientX, e.clientY);
+    run(() => api.movePins(S.board!.id, [{ id, x: at.x - 110, y: at.y - 20 }]));
+  }
+});
+
+// ---------- buttons ----------
+function setThemeIcon() {
+  const dark = document.documentElement.dataset.theme === "dark";
+  $("b-theme").innerHTML = dark ? icons.sun : icons.moon;
+  $("b-theme").setAttribute("aria-label", dark ? "Light theme" : "Dark theme");
+}
+setThemeIcon();
+$("b-theme").addEventListener("click", () => {
+  const t: Theme = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+  document.documentElement.dataset.theme = t;
+  try {
+    localStorage.setItem("pb.theme", t);
+  } catch {}
+  setThemeIcon();
+});
+$("b-boards").addEventListener("click", () => toggleBoards());
+$("board-name").addEventListener("click", renameBoard);
+$("b-note").addEventListener("click", () => addNote());
+$("b-link").addEventListener("click", () => addLink());
+$("b-image").addEventListener("click", () => pickImages());
+$("b-path").addEventListener("click", () => addPath());
+$("b-folder").addEventListener("click", newFolder);
+$("b-connect").addEventListener("click", () => (S.connect ? stopConnect() : startConnect(S.selected.size === 1 ? [...S.selected][0] : undefined)));
+$("b-connect-done").addEventListener("click", stopConnect);
+$("b-tray").addEventListener("click", () => toggleTray());
+$("z-in").addEventListener("click", () => zoomAt(innerWidth / 2, innerHeight / 2, 1.25));
+$("z-out").addEventListener("click", () => zoomAt(innerWidth / 2, innerHeight / 2, 0.8));
+$("z-level").addEventListener("click", () => {
+  const c = { x: innerWidth / 2, y: innerHeight / 2 };
+  zoomAt(c.x, c.y, 1 / S.view.z);
+});
+$("z-fit").addEventListener("click", fit);
+document.addEventListener("pointerdown", (e) => {
+  const t = e.target as Element;
+  if (boardsOpen && !t.closest("#boards, #b-boards, .pb-dialog, .shade")) toggleBoards(false);
+});
+
+// ---------- start ----------
+(async () => {
+  await init();
+  let last: string | undefined;
+  try {
+    last = localStorage.getItem("pb.board") ?? undefined;
+  } catch {}
+  await openBoard(last);
+  onBoardChanged(
+    (id) => {
+      if (id === S.board?.id && !S.busy && !drag) reload();
+      refreshBoards();
+    },
+    refreshBoards,
+  );
+  plane.focus();
+})();

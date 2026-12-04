@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "The board window. Opening links, files and folders goes through the app's own open_pin command.",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}

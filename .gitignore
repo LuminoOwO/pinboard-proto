@@ -1,0 +1,14 @@
+node_modules
+dist
+target
+src-tauri/target
+src-tauri/gen/schemas
+src-tauri/gen/android
+release
+
+# Chromium build (scripts/build-linux.sh, scripts/chromium.py)
+/.tools/
+/src-tauri/Cargo.toml.webkit
+/src-tauri/Cargo.lock.webkit
+/.cef-url
+scripts/__pycache__

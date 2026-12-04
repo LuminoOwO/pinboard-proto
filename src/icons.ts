@@ -1,0 +1,29 @@
+// Small inline icons in the Windows 7 manner (glossy, a little 3D).
+
+export const icons = {
+  folder: `<svg viewBox="0 0 64 52" aria-hidden="true"><defs>
+<linearGradient id="fb" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#f7d36b"/><stop offset="1" stop-color="#d99a1e"/></linearGradient>
+<linearGradient id="ff" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffe9a3"/><stop offset=".5" stop-color="#f9cf58"/><stop offset=".52" stop-color="#f0bb36"/><stop offset="1" stop-color="#f6cd5a"/></linearGradient></defs>
+<path d="M2 8a4 4 0 0 1 4-4h16l5 5h31a4 4 0 0 1 4 4v33a4 4 0 0 1-4 4H6a4 4 0 0 1-4-4z" fill="url(#fb)" stroke="#b07a12"/>
+<rect x="7" y="11" width="48" height="26" fill="#fff" stroke="#c9c9c9" transform="rotate(-3 31 24)"/>
+<rect x="9" y="14" width="46" height="24" fill="#f4f7fb" stroke="#d0d6de" transform="rotate(2 31 26)"/>
+<path d="M2 20a4 4 0 0 1 4-4h52a4 4 0 0 1 4 4v26a4 4 0 0 1-4 4H6a4 4 0 0 1-4-4z" fill="url(#ff)" stroke="#c48a14"/>
+<path d="M4 20a3 3 0 0 1 3-3h50a3 3 0 0 1 3 3v9H4z" fill="#fff" opacity=".35"/></svg>`,
+  doc: `<svg viewBox="0 0 40 48" aria-hidden="true"><path d="M3 2h24l10 10v34H3z" fill="#fff" stroke="#8a97a8"/><path d="M27 2v10h10" fill="#e8eef5" stroke="#8a97a8"/>
+<rect x="8" y="18" width="22" height="2" fill="#4a90d9"/><rect x="8" y="24" width="22" height="2" fill="#9db7d3"/><rect x="8" y="30" width="22" height="2" fill="#9db7d3"/><rect x="8" y="36" width="15" height="2" fill="#9db7d3"/></svg>`,
+  globe: `<svg viewBox="0 0 24 24" aria-hidden="true"><defs><radialGradient id="gl" cx=".35" cy=".3" r=".8"><stop offset="0" stop-color="#d8f3ff"/><stop offset=".6" stop-color="#3fa2e8"/><stop offset="1" stop-color="#1b5fa8"/></radialGradient></defs>
+<circle cx="12" cy="12" r="10" fill="url(#gl)" stroke="#1b5fa8"/><path d="M5 9c3 1 4-2 6-1s0 4 2 5 4-1 5 1-1 4-3 5M9 3c0 2 2 2 2 4M17 5c-1 1-3 1-3 3" fill="none" stroke="#5cc95a" stroke-width="1.6" stroke-linecap="round"/>
+<ellipse cx="10" cy="7" rx="6" ry="3" fill="#fff" opacity=".3"/></svg>`,
+  boards: `<svg viewBox="0 0 20 20" aria-hidden="true"><rect x="1.5" y="3" width="11" height="9" rx="1" fill="#d9a35f" stroke="#8a5a2b"/><rect x="6.5" y="7" width="11" height="9" rx="1" fill="#e5b77a" stroke="#8a5a2b"/><circle cx="12" cy="9.5" r="1.8" fill="#e0352a"/><circle cx="6" cy="5.5" r="1.6" fill="#1f8fe6"/></svg>`,
+  note: `<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 2h14v12l-4 4H3z" fill="#fff29a" stroke="#b89b20"/><path d="M13 18v-4h4" fill="#e9d468" stroke="#b89b20"/><path d="M6 7h8M6 10h8M6 13h5" stroke="#9c8a3a"/></svg>`,
+  link: `<svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="8" fill="#5bb3f0" stroke="#1b5fa8"/><path d="M4 8c3 1 3-2 5-1s0 3 2 4 3 0 4 1M8 3c0 2 2 1 2 3" fill="none" stroke="#5cc95a" stroke-width="1.5"/></svg>`,
+  image: `<svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2" y="3" width="16" height="14" rx="1" fill="#fff" stroke="#7a8794"/><rect x="4" y="5" width="12" height="8" fill="#8fd0f5"/><path d="M4 13l4-4 3 3 2-2 3 3z" fill="#5aa64a"/></svg>`,
+  file: `<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 1.5h8l4 4v13H4z" fill="#fff" stroke="#7a8794"/><path d="M12 1.5v4h4" fill="#e8eef5" stroke="#7a8794"/><path d="M6.5 9h7M6.5 12h7M6.5 15h5" stroke="#4a90d9"/></svg>`,
+  dir: `<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M1.5 4.5a1 1 0 0 1 1-1h5l1.5 1.5h8.5a1 1 0 0 1 1 1V16a1 1 0 0 1-1 1h-15a1 1 0 0 1-1-1z" fill="#f0bb36" stroke="#b07a12"/><path d="M1.5 7.5h17V16a1 1 0 0 1-1 1h-15a1 1 0 0 1-1-1z" fill="#f9d670" stroke="#b07a12"/></svg>`,
+  newFolder: `<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M1.5 4.5a1 1 0 0 1 1-1h5l1.5 1.5h8.5a1 1 0 0 1 1 1V16a1 1 0 0 1-1 1h-15a1 1 0 0 1-1-1z" fill="#f0bb36" stroke="#b07a12"/><path d="M1.5 7.5h17V16a1 1 0 0 1-1 1h-15a1 1 0 0 1-1-1z" fill="#f9d670" stroke="#b07a12"/><path d="M10 9v6M7 12h6" stroke="#2a7a1e" stroke-width="2"/></svg>`,
+  string: `<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 6q6 10 12 2" fill="none" stroke="#c62828" stroke-width="1.8"/><circle cx="4" cy="6" r="2.6" fill="#e0352a"/><circle cx="16" cy="8" r="2.6" fill="#1f8fe6"/></svg>`,
+  claude: `<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 1.5l1.6 5.2 5.4-.9-4 3.8 3 4.6-5.1-1.9L10 18.5l-.9-6.2-5.1 1.9 3-4.6-4-3.8 5.4.9z" fill="#d97757" stroke="#a5492b" stroke-width=".6"/></svg>`,
+  sun: `<svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="4.2" fill="#ffd54f" stroke="#c98a00"/><g stroke="#c98a00" stroke-width="1.6" stroke-linecap="round"><path d="M10 1.5v2.2M10 16.3v2.2M1.5 10h2.2M16.3 10h2.2M4 4l1.5 1.5M14.5 14.5L16 16M4 16l1.5-1.5M14.5 5.5L16 4"/></g></svg>`,
+  moon: `<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M13.5 2.5a7.5 7.5 0 1 0 4 12.2A6.2 6.2 0 0 1 13.5 2.5z" fill="#cfd8ff" stroke="#5a64a8"/></svg>`,
+  fit: `<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 7V3h4M13 3h4v4M17 13v4h-4M7 17H3v-4" fill="none" stroke="#2b5f8f" stroke-width="1.8"/></svg>`,
+};

@@ -1,0 +1,37 @@
+[package]
+name = "pinboard"
+version = "0.1.0"
+description = "A pinboard for picking projects back up"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/LuminoOwO/pinboard-proto"
+rust-version = "1.77"
+
+[lib]
+name = "pinboard_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-opener = "2"
+pinboard-core = { path = "../crates/pinboard-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.22"
+
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+# Redraws when the `pin` command or Claude changes a board.
+notify = { version = "8", default-features = false, features = ["macos_fsevent"] }
+
+[features]
+# Linux build on Chromium (CEF) instead of WebKitGTK. Needs the extra setup
+# that scripts/chromium.py does (Tauri's CEF runtime isn't released yet);
+# scripts/build-linux.sh uses it by default.
+chromium = []
+
+[profile.release]
+strip = true
+lto = "thin"

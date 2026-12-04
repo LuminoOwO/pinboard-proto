@@ -1,0 +1,17 @@
+# The core library, the `pin` command line tool and the MCP server for Claude.
+# The desktop / Android app lives in src-tauri/ (its own Cargo project, because
+# scripts/chromium.py rewrites its Cargo.toml for the Linux Chromium build).
+[workspace]
+resolver = "2"
+members = ["crates/pinboard-core", "crates/pin-cli", "crates/pinboard-mcp"]
+exclude = ["src-tauri", ".tools"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/LuminoOwO/pinboard-proto"
+
+[profile.release]
+strip = true
+lto = "thin"

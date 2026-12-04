@@ -1,0 +1,49 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Pinboard",
+  "version": "0.1.0",
+  "identifier": "io.github.luminoowo.pinboard",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:1430",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Pinboard",
+        "width": 1360,
+        "height": 860,
+        "minWidth": 360,
+        "minHeight": 480,
+        "dragDropEnabled": true
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self' ipc: http://ipc.localhost; img-src 'self' data: blob: https: pinasset: http://pinasset.localhost; style-src 'self' 'unsafe-inline'; connect-src 'self' ipc: http://ipc.localhost"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "category": "Productivity",
+    "publisher": "LuminoOwO",
+    "homepage": "https://github.com/LuminoOwO/pinboard-proto",
+    "license": "MIT",
+    "copyright": "Copyright (c) 2026 LuminoOwO. MIT License.",
+    "shortDescription": "A pinboard for picking projects back up",
+    "longDescription": "Pin notes, links, pictures, files and folders on one big board, connect them with string and fold them into folders. The pin command and Claude (through MCP) can pin and unpin too.",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "linux": {
+      "deb": { "section": "utils" }
+    }
+  }
+}

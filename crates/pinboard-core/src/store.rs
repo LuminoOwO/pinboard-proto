@@ -1,0 +1,522 @@
+use crate::{err, model::*, now_ms, Error, Result};
+use fs4::fs_std::FileExt;
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+/// The data folder with all boards.
+#[derive(Clone, Debug)]
+pub struct Store {
+    root: PathBuf,
+}
+
+/// A board in the board list.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct BoardSummary {
+    pub id: String,
+    pub name: String,
+    pub pins: usize,
+    pub inbox: usize,
+    pub updated: u64,
+    pub default: bool,
+}
+
+#[derive(Serialize, Deserialize, Default)]
+#[serde(default)]
+struct Config {
+    default_board: Option<String>,
+}
+
+/// A pin found by [`Store::search`].
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Found {
+    pub board: String,
+    pub board_name: String,
+    pub pin: Pin,
+}
+
+const BOARD_FILE: &str = "board.json";
+
+/// `Project ideas` → `project-ideas`.
+pub fn slug(name: &str) -> String {
+    let mut s = String::new();
+    for c in name.trim().to_lowercase().chars() {
+        if c.is_alphanumeric() {
+            s.push(c);
+        } else if !s.ends_with('-') && !s.is_empty() {
+            s.push('-');
+        }
+    }
+    let s = s.trim_end_matches('-').chars().take(48).collect::<String>();
+    if s.is_empty() {
+        "board".into()
+    } else {
+        s
+    }
+}
+
+impl Store {
+    /// `$PINBOARD_DIR`, else `<system data folder>/pinboard`.
+    pub fn default_root() -> Result<PathBuf> {
+        if let Some(d) = std::env::var_os("PINBOARD_DIR").filter(|d| !d.is_empty()) {
+            return Ok(PathBuf::from(d));
+        }
+        dirs::data_dir()
+            .map(|d| d.join("pinboard"))
+            .ok_or_else(|| Error("no data folder on this system; set PINBOARD_DIR".into()))
+    }
+
+    pub fn open_default() -> Result<Store> {
+        Store::open(Store::default_root()?)
+    }
+
+    pub fn open(root: impl Into<PathBuf>) -> Result<Store> {
+        let root = root.into();
+        fs::create_dir_all(root.join("boards"))?;
+        Ok(Store { root })
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub fn board_dir(&self, id: &str) -> PathBuf {
+        self.root.join("boards").join(id)
+    }
+
+    pub fn assets_dir(&self, id: &str) -> PathBuf {
+        self.board_dir(id).join("assets")
+    }
+
+    fn check_id(id: &str) -> Result<()> {
+        if id.is_empty() || id.contains(['/', '\\']) || id.starts_with('.') {
+            return err(format!("bad board id '{id}'"));
+        }
+        Ok(())
+    }
+
+    fn config(&self) -> Config {
+        fs::read(self.root.join("config.json"))
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default()
+    }
+
+    fn save_config(&self, c: &Config) -> Result<()> {
+        write_atomic(&self.root.join("config.json"), &serde_json::to_vec_pretty(c)?)
+    }
+
+    /// All boards, most recently changed first.
+    pub fn list(&self) -> Result<Vec<BoardSummary>> {
+        let def = self.config().default_board;
+        let mut out = Vec::new();
+        for entry in fs::read_dir(self.root.join("boards"))? {
+            let entry = entry?;
+            let id = entry.file_name().to_string_lossy().to_string();
+            if id.starts_with('.') || !entry.path().join(BOARD_FILE).exists() {
+                continue;
+            }
+            if let Ok(b) = self.load(&id) {
+                out.push(BoardSummary {
+                    default: def.as_deref() == Some(id.as_str()),
+                    id,
+                    name: b.name,
+                    pins: b.pins.iter().filter(|p| !p.inbox).count(),
+                    inbox: b.pins.iter().filter(|p| p.inbox).count(),
+                    updated: b.updated,
+                });
+            }
+        }
+        out.sort_by(|a, b| b.updated.cmp(&a.updated).then(a.name.cmp(&b.name)));
+        Ok(out)
+    }
+
+    pub fn load(&self, id: &str) -> Result<Board> {
+        Self::check_id(id)?;
+        let path = self.board_dir(id).join(BOARD_FILE);
+        let bytes = fs::read(&path).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                Error(format!("no board '{id}'"))
+            } else {
+                Error(format!("{}: {e}", path.display()))
+            }
+        })?;
+        let mut b: Board = serde_json::from_slice(&bytes)?;
+        b.id = id.to_string();
+        b.repair();
+        Ok(b)
+    }
+
+    /// Makes a new board (the id comes from the name, made unique).
+    pub fn create(&self, name: &str) -> Result<Board> {
+        let name = name.trim();
+        if name.is_empty() {
+            return err("a board needs a name");
+        }
+        let base = slug(name);
+        let mut id = base.clone();
+        let mut n = 2;
+        while self.board_dir(&id).exists() {
+            id = format!("{base}-{n}");
+            n += 1;
+        }
+        fs::create_dir_all(self.assets_dir(&id))?;
+        let board = Board::new(&id, name);
+        write_atomic(&self.board_dir(&id).join(BOARD_FILE), &serde_json::to_vec_pretty(&board)?)?;
+        if self.config().default_board.is_none() {
+            self.set_default(&id)?;
+        }
+        Ok(board)
+    }
+
+    pub fn set_default(&self, id: &str) -> Result<()> {
+        Self::check_id(id)?;
+        let mut c = self.config();
+        c.default_board = Some(id.to_string());
+        self.save_config(&c)
+    }
+
+    /// Finds a board by id or name (`None`: the default board; makes "Project ideas" if there are none).
+    pub fn resolve(&self, reference: Option<&str>) -> Result<String> {
+        let boards = self.list()?;
+        match reference.map(str::trim).filter(|r| !r.is_empty()) {
+            Some(r) => {
+                if let Some(b) = boards.iter().find(|b| b.id == r) {
+                    return Ok(b.id.clone());
+                }
+                let low = r.to_lowercase();
+                let hits: Vec<&BoardSummary> = boards
+                    .iter()
+                    .filter(|b| b.name.to_lowercase() == low || b.id == slug(r))
+                    .collect();
+                if hits.len() == 1 {
+                    return Ok(hits[0].id.clone());
+                }
+                let part: Vec<&BoardSummary> =
+                    boards.iter().filter(|b| b.name.to_lowercase().contains(&low)).collect();
+                match part.len() {
+                    1 => Ok(part[0].id.clone()),
+                    0 => err(format!("no board '{r}' (boards: {})", names(&boards))),
+                    _ => err(format!("'{r}' matches several boards: {}", names(&part.into_iter().cloned().collect::<Vec<_>>()))),
+                }
+            }
+            None => {
+                if let Some(d) = self.config().default_board {
+                    if boards.iter().any(|b| b.id == d) {
+                        return Ok(d);
+                    }
+                }
+                match boards.first() {
+                    Some(b) => Ok(b.id.clone()),
+                    None => Ok(self.create("Project ideas")?.id),
+                }
+            }
+        }
+    }
+
+    /// Loads, changes and saves a board under a lock. Saves only if `f` succeeds.
+    pub fn update<T>(&self, id: &str, f: impl FnOnce(&mut Board) -> Result<T>) -> Result<(Board, T)> {
+        Self::check_id(id)?;
+        let dir = self.board_dir(id);
+        if !dir.join(BOARD_FILE).exists() {
+            return err(format!("no board '{id}'"));
+        }
+        let lock = fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join(".lock"))?;
+        lock.lock_exclusive()?;
+        let result = (|| {
+            let mut board = self.load(id)?;
+            let out = f(&mut board)?;
+            board.rev += 1;
+            board.updated = now_ms();
+            write_atomic(&dir.join(BOARD_FILE), &serde_json::to_vec_pretty(&board)?)?;
+            Ok((board, out))
+        })();
+        let _ = FileExt::unlock(&lock);
+        result
+    }
+
+    pub fn rename(&self, id: &str, name: &str) -> Result<Board> {
+        let name = name.trim().to_string();
+        if name.is_empty() {
+            return err("a board needs a name");
+        }
+        Ok(self.update(id, |b| {
+            b.name = name;
+            Ok(())
+        })?
+        .0)
+    }
+
+    /// Moves a board to `<data>/trash/` (not deleted for good).
+    pub fn delete(&self, id: &str) -> Result<()> {
+        Self::check_id(id)?;
+        let dir = self.board_dir(id);
+        if !dir.exists() {
+            return err(format!("no board '{id}'"));
+        }
+        let trash = self.root.join("trash");
+        fs::create_dir_all(&trash)?;
+        fs::rename(&dir, trash.join(format!("{id}-{}", now_ms())))?;
+        let mut c = self.config();
+        if c.default_board.as_deref() == Some(id) {
+            c.default_board = None;
+            self.save_config(&c)?;
+        }
+        Ok(())
+    }
+
+    /// Copies a picture into the board's assets and returns its file name.
+    pub fn import_asset(&self, id: &str, name_hint: &str, bytes: &[u8]) -> Result<String> {
+        Self::check_id(id)?;
+        if bytes.is_empty() {
+            return err("the picture is empty");
+        }
+        let ext = picture_ext(bytes)
+            .map(str::to_string)
+            .or_else(|| Path::new(name_hint).extension().map(|e| e.to_string_lossy().to_lowercase()))
+            .unwrap_or_else(|| "png".into());
+        let stem = Path::new(name_hint)
+            .file_stem()
+            .map(|s| slug(&s.to_string_lossy()))
+            .filter(|s| s != "board")
+            .unwrap_or_else(|| "picture".into());
+        let dir = self.assets_dir(id);
+        fs::create_dir_all(&dir)?;
+        let mut name = format!("{stem}.{ext}");
+        let mut n = 2;
+        while dir.join(&name).exists() {
+            name = format!("{stem}-{n}.{ext}");
+            n += 1;
+        }
+        write_atomic(&dir.join(&name), bytes)?;
+        Ok(name)
+    }
+
+    /// Reads a picture file from disk into the board's assets.
+    pub fn import_asset_file(&self, id: &str, path: &Path) -> Result<String> {
+        let bytes = fs::read(path).map_err(|e| Error(format!("{}: {e}", path.display())))?;
+        if picture_ext(&bytes).is_none() {
+            return err(format!("{} isn't a picture (png, jpg, gif, webp, svg, bmp)", path.display()));
+        }
+        self.import_asset(id, &path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(), &bytes)
+    }
+
+    /// Pins whose title, text, url or path contain the words (all of them), across boards or in one.
+    pub fn search(&self, query: &str, board: Option<&str>) -> Result<Vec<Found>> {
+        let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+        let ids: Vec<String> = match board {
+            Some(b) => vec![self.resolve(Some(b))?],
+            None => self.list()?.into_iter().map(|b| b.id).collect(),
+        };
+        let mut out = Vec::new();
+        for id in ids {
+            let b = self.load(&id)?;
+            for p in &b.pins {
+                let hay = format!(
+                    "{} {} {} {} {}",
+                    p.title,
+                    p.text,
+                    p.url.as_deref().unwrap_or(""),
+                    p.path.as_deref().unwrap_or(""),
+                    p.asset.as_deref().unwrap_or("")
+                )
+                .to_lowercase();
+                if words.iter().all(|w| hay.contains(w)) {
+                    out.push(Found { board: b.id.clone(), board_name: b.name.clone(), pin: p.clone() });
+                }
+            }
+        }
+        Ok(out)
+    }
+}
+
+fn names(b: &[BoardSummary]) -> String {
+    if b.is_empty() {
+        return "none yet".into();
+    }
+    b.iter().map(|b| b.name.as_str()).collect::<Vec<_>>().join(", ")
+}
+
+/// The picture type from its first bytes.
+pub fn picture_ext(b: &[u8]) -> Option<&'static str> {
+    if b.starts_with(&[0x89, b'P', b'N', b'G']) {
+        Some("png")
+    } else if b.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some("jpg")
+    } else if b.starts_with(b"GIF8") {
+        Some("gif")
+    } else if b.len() > 12 && &b[0..4] == b"RIFF" && &b[8..12] == b"WEBP" {
+        Some("webp")
+    } else if b.starts_with(b"BM") {
+        Some("bmp")
+    } else {
+        let head = String::from_utf8_lossy(&b[..b.len().min(512)]).to_lowercase();
+        if head.contains("<svg") {
+            Some("svg")
+        } else {
+            None
+        }
+    }
+}
+
+/// Writes through a temporary file and renames, so readers never see half a file.
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+    let dir = path.parent().ok_or_else(|| Error("bad path".into()))?;
+    fs::create_dir_all(dir)?;
+    let tmp = dir.join(format!(
+        ".{}.{}.tmp",
+        path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
+        std::process::id()
+    ));
+    fs::write(&tmp, bytes)?;
+    fs::rename(&tmp, path).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        Error(format!("{}: {e}", path.display()))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn store() -> (tempfile::TempDir, Store) {
+        let d = tempfile::tempdir().unwrap();
+        let s = Store::open(d.path()).unwrap();
+        (d, s)
+    }
+
+    fn note(t: &str) -> NewPin {
+        NewPin { kind: Some(Kind::Note), text: t.into(), ..Default::default() }
+    }
+
+    #[test]
+    fn default_board_is_made_once() {
+        let (_d, s) = store();
+        let a = s.resolve(None).unwrap();
+        let b = s.resolve(None).unwrap();
+        assert_eq!(a, "project-ideas");
+        assert_eq!(a, b);
+        assert_eq!(s.list().unwrap().len(), 1);
+        assert!(s.list().unwrap()[0].default);
+    }
+
+    #[test]
+    fn pins_do_not_overlap() {
+        let (_d, s) = store();
+        let id = s.resolve(None).unwrap();
+        let (b, _) = s
+            .update(&id, |b| {
+                for i in 0..6 {
+                    b.add_pin(note(&format!("idea {i}")))?;
+                }
+                Ok(())
+            })
+            .unwrap();
+        for (i, a) in b.pins.iter().enumerate() {
+            for c in &b.pins[i + 1..] {
+                assert!(!a.rect().overlaps(&c.rect(), 0.0), "{} overlaps {}", a.id, c.id);
+            }
+        }
+        assert_eq!(b.rev, 1);
+    }
+
+    #[test]
+    fn folders_fold_move_and_dissolve() {
+        let (_d, s) = store();
+        let id = s.resolve(None).unwrap();
+        let (b, _) = s
+            .update(&id, |b| {
+                let a = b.add_pin(note("rack"))?;
+                let c = b.add_pin(NewPin { kind: Some(Kind::Link), url: Some("https://wiki.archlinux.org".into()), ..Default::default() })?;
+                let f = b.make_folder("Homelab", &[a.id.clone(), c.id.clone()], None)?;
+                assert_eq!(b.descendants(&f.id).len(), 2);
+                b.set_folded("Homelab", true)?;
+                assert!(b.hidden(&a.id));
+                let before = b.pin(&a.id).unwrap().x;
+                b.move_pin(&f.id, f.x + 100.0, f.y)?;
+                assert_eq!(b.pin(&a.id).unwrap().x, before + 100.0);
+                // A new pin into the folder lands inside its frame.
+                let n = b.add_pin(NewPin { parent: Some("homelab".into()), ..note("switch") })?;
+                let fr = b.pin(&f.id).unwrap().clone();
+                assert!(n.x >= fr.x && n.y >= fr.y + FOLDER_BAR);
+                b.remove_pin(&f.id)?;
+                assert!(b.pins.iter().all(|p| p.parent.is_none()));
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(b.pins.len(), 3);
+    }
+
+    #[test]
+    fn lines_connect_once_and_go_with_their_pins() {
+        let (_d, s) = store();
+        let id = s.resolve(None).unwrap();
+        let (b, _) = s
+            .update(&id, |b| {
+                b.add_pin(NewPin { title: "TLP".into(), ..note("thresholds") })?;
+                b.add_pin(NewPin { kind: Some(Kind::File), path: Some("/home/me/battery-log.csv".into()), ..Default::default() })?;
+                let e1 = b.connect("TLP", "battery-log.csv", Some("logs".into()))?;
+                let e2 = b.connect("battery-log", "tlp", None)?;
+                assert_eq!(e1.id, e2.id);
+                assert!(b.connect("TLP", "TLP", None).is_err());
+                b.remove_pin(&b.find_id("TLP")?)?;
+                Ok(())
+            })
+            .unwrap();
+        assert!(b.edges.is_empty());
+    }
+
+    #[test]
+    fn claude_pins_wait_in_the_tray() {
+        let (_d, s) = store();
+        let id = s.resolve(None).unwrap();
+        let (b, p) = s
+            .update(&id, |b| b.add_pin(NewPin { inbox: true, by: Some("claude".into()), ..note("from claude") }))
+            .unwrap();
+        assert!(p.inbox);
+        assert_eq!(s.list().unwrap()[0].inbox, 1);
+        let (b2, _) = s.update(&b.id, |b| b.move_pin(&p.id, 300.0, 200.0)).unwrap();
+        assert!(!b2.pin(&p.id).unwrap().inbox);
+    }
+
+    #[test]
+    fn find_by_title_and_ambiguity() {
+        let (_d, s) = store();
+        let id = s.resolve(None).unwrap();
+        s.update(&id, |b| {
+            b.add_pin(note("undervolt test"))?;
+            b.add_pin(note("undervolt plan"))?;
+            assert!(b.find("undervolt").is_err());
+            assert!(b.find("undervolt plan").is_ok());
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn assets_and_search() {
+        let (_d, s) = store();
+        let id = s.resolve(None).unwrap();
+        let png = [0x89, b'P', b'N', b'G', 0, 0, 0, 0];
+        let a = s.import_asset(&id, "Sky Moodboard.PNG", &png).unwrap();
+        assert_eq!(a, "sky-moodboard.png");
+        let a2 = s.import_asset(&id, "Sky Moodboard.PNG", &png).unwrap();
+        assert_eq!(a2, "sky-moodboard-2.png");
+        s.update(&id, |b| b.add_pin(NewPin { kind: Some(Kind::Image), asset: Some(a), ..Default::default() })).unwrap();
+        assert_eq!(s.search("moodboard", None).unwrap().len(), 1);
+        assert!(s.import_asset(&id, "x", &[]).is_err());
+    }
+
+    #[test]
+    fn boards_rename_delete_and_resolve_by_name() {
+        let (_d, s) = store();
+        let b = s.create("Homelab").unwrap();
+        s.create("ThinkPad mods").unwrap();
+        assert_eq!(s.resolve(Some("thinkpad")).unwrap(), "thinkpad-mods");
+        s.rename(&b.id, "Home lab").unwrap();
+        assert_eq!(s.resolve(Some("home lab")).unwrap(), "homelab");
+        s.delete("homelab").unwrap();
+        assert!(s.resolve(Some("homelab")).is_err());
+        assert!(s.root().join("trash").read_dir().unwrap().count() == 1);
+    }
+}

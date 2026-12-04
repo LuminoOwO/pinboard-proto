@@ -1,0 +1,198 @@
+// In-memory stand-in for the Rust side, so the UI runs in a plain browser
+// (`npm run dev`) with a sample board. Simplified; the real rules live in pinboard-core.
+
+import type { Board, Edge, NewPin, Pin, PinPatch, Removed } from "./types";
+import { FOLDED_H, FOLDED_W, FOLDER_BAR, FOLDER_H } from "./types";
+
+const now = () => Date.now();
+let boards: Board[] = [];
+
+function sample(): Board {
+  const t = now();
+  const p = (o: Partial<Pin> & Pick<Pin, "id" | "kind" | "x" | "y" | "w">): Pin => ({ created: t, updated: t, ...o });
+  return {
+    format: 1,
+    id: "project-ideas",
+    name: "Project ideas",
+    rev: 1,
+    created: t,
+    updated: t,
+    next: 20,
+    pins: [
+      p({ id: "p1", kind: "note", x: 80, y: 90, w: 230, title: "Pinboard app", text: "Physical feel, folders squash pins together, string between stuff. Claude can pin too.", color: "red" }),
+      p({ id: "p2", kind: "link", x: 380, y: 70, w: 260, title: "Frutiger Aero Archive", url: "https://frutigeraeroarchive.org/", color: "blue" }),
+      p({ id: "p3", kind: "image", x: 700, y: 60, w: 260, asset: "moodboard-sky.png", color: "green" }),
+      p({ id: "p4", kind: "folder", x: 1040, y: 80, w: 480, h: 320, title: "ThinkPad T580 mods", folded: true }),
+      p({ id: "p5", kind: "note", x: 1060, y: 130, w: 220, parent: "p4", text: "- [ ] charge thresholds 75/80\n- [x] swap BAT1 to front\n- [ ] undervolt -50 mV test", title: "TLP + undervolt" }),
+      p({ id: "p6", kind: "file", x: 1300, y: 140, w: 240, parent: "p4", path: "/home/me/thinkpad/battery-log.csv" }),
+      p({ id: "p7", kind: "link", x: 80, y: 330, w: 260, title: "pinboard-proto", url: "https://github.com/LuminoOwO/pinboard-proto", color: "purple" }),
+      p({ id: "p8", kind: "folder", x: 400, y: 340, w: 560, h: 300, title: "Homelab rack" }),
+      p({ id: "p9", kind: "note", x: 420, y: 400, w: 170, parent: "p8", text: "10\" rack, 4U: switch, Pi 5, the old NAS", color: "yellow" }),
+      p({ id: "p10", kind: "link", x: 610, y: 400, w: 220, parent: "p8", title: "Wake-on-LAN", url: "https://wiki.archlinux.org/title/Wake-on-LAN" }),
+      p({ id: "p11", kind: "file", x: 420, y: 540, w: 240, parent: "p8", path: "/home/me/homelab/inventory.ods" }),
+      p({ id: "p12", kind: "dir", x: 1060, y: 470, w: 240, path: "/home/me/Projects/pinboard-proto", color: "yellow" }),
+      p({ id: "p13", kind: "image", x: 80, y: 520, w: 240, asset: "desk-setup.jpg", color: "blue" }),
+      p({ id: "p14", kind: "note", x: 0, y: 0, w: 220, inbox: true, by: "claude", text: "Idea from Claude: pin colour = tag, filter by colour." }),
+    ],
+    edges: [
+      { id: "e15", from: "p1", to: "p2" },
+      { id: "e16", from: "p2", to: "p3", label: "theme refs" },
+      { id: "e17", from: "p1", to: "p7" },
+      { id: "e18", from: "p9", to: "p10" },
+      { id: "e19", from: "p4", to: "p12" },
+    ],
+  };
+}
+
+function board(id: string): Board {
+  if (!boards.length) boards = [sample()];
+  const b = boards.find((x) => x.id === id);
+  if (!b) throw `no board '${id}'`;
+  return b;
+}
+
+const clone = <T,>(v: T): T => JSON.parse(JSON.stringify(v));
+
+function save(b: Board, pinId?: string | null) {
+  b.rev += 1;
+  b.updated = now();
+  return { board: clone(b), pin: pinId ? clone(b.pins.find((p) => p.id === pinId) ?? null) : null };
+}
+
+function kids(b: Board, folder: string): Pin[] {
+  const out: Pin[] = [];
+  const stack = [folder];
+  while (stack.length) {
+    const f = stack.pop()!;
+    for (const p of b.pins) if (p.parent === f) { out.push(p); if (p.kind === "folder") stack.push(p.id); }
+  }
+  return out;
+}
+
+function addPin(b: Board, n: NewPin): Pin {
+  const t = now();
+  const id = `p${b.next++}`;
+  const w = n.w ?? ({ note: 220, link: 260, image: 260, file: 240, dir: 240, folder: 480 } as const)[n.kind];
+  const pin: Pin = { id, kind: n.kind, x: Math.round(n.x ?? 100), y: Math.round(n.y ?? 100), w, created: t, updated: t, title: n.title, text: n.text, url: n.url, path: n.path, asset: n.asset, color: n.color, parent: n.parent };
+  if (n.kind === "folder") pin.h = n.h ?? FOLDER_H;
+  b.pins.push(pin);
+  return pin;
+}
+
+export async function mock(cmd: string, a: Record<string, any>): Promise<unknown> {
+  await new Promise((r) => setTimeout(r, 5));
+  switch (cmd) {
+    case "list_boards":
+      board("project-ideas");
+      return boards.map((b) => ({ id: b.id, name: b.name, pins: b.pins.filter((p) => !p.inbox).length, inbox: b.pins.filter((p) => p.inbox).length, updated: b.updated, default: b.id === "project-ideas" }));
+    case "open_board": {
+      board("project-ideas");
+      const b = boards.find((x) => x.id === a.board || x.name === a.board) ?? boards[0];
+      return clone(b);
+    }
+    case "create_board": {
+      const id = String(a.name).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "board";
+      const t = now();
+      const b: Board = { format: 1, id, name: a.name, rev: 0, created: t, updated: t, pins: [], edges: [], next: 1 };
+      boards.push(b);
+      return clone(b);
+    }
+    case "rename_board": { const b = board(a.board); b.name = a.name; return save(b).board; }
+    case "delete_board": boards = boards.filter((b) => b.id !== a.board); return null;
+    case "set_default_board": return null;
+    case "add_pin": { const b = board(a.board); const p = addPin(b, a.pin); return save(b, p.id); }
+    case "update_pin": {
+      const b = board(a.board);
+      const p = b.pins.find((x) => x.id === a.id)!;
+      const patch = a.patch as PinPatch;
+      const dx = (patch.x ?? p.x) - p.x, dy = (patch.y ?? p.y) - p.y;
+      Object.assign(p, Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== undefined && v !== null)));
+      if (patch.color === "") delete p.color;
+      if (p.kind === "folder" && (dx || dy)) for (const k of kids(b, p.id)) { k.x += dx; k.y += dy; }
+      p.updated = now();
+      return save(b, p.id);
+    }
+    case "move_pins": {
+      const b = board(a.board);
+      for (const m of a.moves as { id: string; x: number; y: number }[]) {
+        const p = b.pins.find((x) => x.id === m.id);
+        if (!p) continue;
+        const dx = Math.round(m.x) - p.x, dy = Math.round(m.y) - p.y;
+        p.x += dx; p.y += dy; p.inbox = false;
+        if (p.kind === "folder") for (const k of kids(b, p.id)) { k.x += dx; k.y += dy; }
+      }
+      return save(b);
+    }
+    case "set_parent": {
+      const b = board(a.board);
+      const p = b.pins.find((x) => x.id === a.id)!;
+      p.parent = a.folder ?? undefined;
+      p.inbox = false;
+      const f = b.pins.find((x) => x.id === a.folder);
+      if (f && f.folded) { p.x = f.x + 16; p.y = f.y + FOLDER_BAR + 16; }
+      if (!a.folder && p.parent === undefined) { /* stays where it is */ }
+      return save(b, p.id);
+    }
+    case "remove_pins": {
+      const b = board(a.board);
+      const removed: Removed = { pins: [], edges: [] };
+      for (const id of a.ids as string[]) {
+        const p = b.pins.find((x) => x.id === id);
+        if (!p) continue;
+        removed.edges.push(...b.edges.filter((e) => e.from === id || e.to === id));
+        b.edges = b.edges.filter((e) => e.from !== id && e.to !== id);
+        for (const k of b.pins.filter((x) => x.parent === id)) { removed.pins.push(clone(k)); k.parent = p.parent; }
+        b.pins = b.pins.filter((x) => x.id !== id);
+        removed.pins.push(p);
+      }
+      return { board: save(b).board, removed };
+    }
+    case "restore": {
+      const b = board(a.board);
+      const r = a.removed as Removed;
+      for (const p of r.pins) { b.pins = b.pins.filter((x) => x.id !== p.id); b.pins.push(p); }
+      for (const e of r.edges) if (!b.edges.some((x) => x.id === e.id)) b.edges.push(e);
+      return save(b);
+    }
+    case "connect": {
+      const b = board(a.board);
+      if (a.from === a.to) throw "a pin can't connect to itself";
+      if (!b.edges.some((e) => (e.from === a.from && e.to === a.to) || (e.from === a.to && e.to === a.from))) {
+        const e: Edge = { id: `e${b.next++}`, from: a.from, to: a.to };
+        if (a.label) e.label = a.label;
+        b.edges.push(e);
+      }
+      return save(b);
+    }
+    case "disconnect": { const b = board(a.board); b.edges = b.edges.filter((e) => e.id !== a.edge); return save(b); }
+    case "fold": { const b = board(a.board); const p = b.pins.find((x) => x.id === a.id)!; p.folded = a.folded; return save(b, p.id); }
+    case "make_folder": {
+      const b = board(a.board);
+      const ids = a.ids as string[];
+      if (!ids.length) { const f = addPin(b, { kind: "folder", title: a.name, x: a.x, y: a.y }); return save(b, f.id); }
+      const ps = b.pins.filter((p) => ids.includes(p.id));
+      const x0 = Math.min(...ps.map((p) => p.x)) - 16, y0 = Math.min(...ps.map((p) => p.y)) - 16 - FOLDER_BAR;
+      const x1 = Math.max(...ps.map((p) => p.x + p.w)) + 16, y1 = Math.max(...ps.map((p) => p.y + 160)) + 16;
+      const f = addPin(b, { kind: "folder", title: a.name, x: x0, y: y0, w: x1 - x0, h: y1 - y0, parent: ps[0].parent });
+      for (const p of ps) p.parent = f.id;
+      return save(b, f.id);
+    }
+    case "import_image": { const b = board(a.board); const p = addPin(b, { kind: "image", asset: a.name || "picture.png", x: a.x, y: a.y, parent: a.parent }); return save(b, p.id); }
+    case "add_paths": {
+      const b = board(a.board);
+      let last = "";
+      (a.paths as string[]).forEach((path, i) => { last = addPin(b, { kind: path.endsWith("/") ? "dir" : "file", path, x: a.x + i * 260, y: a.y, parent: a.parent }).id; });
+      return save(b, last);
+    }
+    case "open_pin": {
+      const p = board(a.board).pins.find((x) => x.id === a.id);
+      if (p?.url) window.open(p.url, "_blank", "noopener");
+      return null;
+    }
+    case "reveal_pin": return null;
+    case "app_info": return { data_dir: "(browser preview: nothing is saved)", version: "dev", engine: "browser" };
+  }
+  throw `mock: unknown command ${cmd}`;
+}
+
+export const _sizes = { FOLDED_W, FOLDED_H };
