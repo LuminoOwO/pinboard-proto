@@ -38,7 +38,7 @@ const byId = (id: string) => S.board?.pins.find((p) => p.id === id);
 const app = document.getElementById("app")!;
 app.innerHTML = `
 <div id="plane" tabindex="0" aria-label="Board">
-  <div id="world"><svg id="strings" aria-hidden="true"></svg><div id="pins"></div><svg id="tags" aria-hidden="true"></svg></div>
+  <div id="world"><svg id="hits" aria-hidden="true"></svg><svg id="strings" aria-hidden="true"></svg><div id="pins"></div><svg id="tags" aria-hidden="true"></svg></div>
   <div id="marquee" hidden></div>
 </div>
 <div class="hud hud-tl">
@@ -56,6 +56,11 @@ app.innerHTML = `
   <button id="b-theme" title="Light / dark"></button>
 </div>
 <div class="hud hud-br">
+  <span class="seg" role="group" aria-label="Strings">
+    <button data-sm="top" title="Strings on top of the pins (L)" aria-label="Strings on top">${icons.stringsTop}</button>
+    <button data-sm="behind" title="Strings behind the pins (L)" aria-label="Strings behind">${icons.stringsBehind}</button>
+    <button data-sm="hidden" title="Hide strings (L)" aria-label="Hide strings">${icons.stringsHidden}</button>
+  </span>
   <button id="z-out" title="Zoom out" aria-label="Zoom out">−</button>
   <button id="z-level" title="100%">100%</button>
   <button id="z-in" title="Zoom in" aria-label="Zoom in">+</button>
@@ -71,6 +76,9 @@ const plane = document.getElementById("plane")!;
 const world = document.getElementById("world")!;
 const pinsEl = document.getElementById("pins")!;
 const svg = document.getElementById("strings") as unknown as SVGSVGElement;
+// Click areas of the strings: always behind the cards, so a string drawn over a card never takes
+// the card's clicks; strings can be picked where they cross bare cork, or by their label.
+const hitsSvg = document.getElementById("hits") as unknown as SVGSVGElement;
 // String labels live in their own layer above the pins, so a card never hides them.
 const tagsSvg = document.getElementById("tags") as unknown as SVGSVGElement;
 const marquee = document.getElementById("marquee")!;
@@ -314,11 +322,41 @@ function place(el: HTMLElement, p: Pin) {
 
 let rubber: { x1: number; y1: number; x2: number; y2: number } | null = null;
 
-function stringPath(a: { x: number; y: number }, b: { x: number; y: number }) {
+/** A sagging string from a to b. `trim` shortens both ends (so it stops at a pushpin's rim). */
+function stringPath(a: { x: number; y: number }, b: { x: number; y: number }, trim = 0) {
   const dx = b.x - a.x, dy = b.y - a.y;
   const sag = Math.min(90, Math.hypot(dx, dy) * 0.18);
   const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2 + sag;
-  return { d: `M${a.x},${a.y} Q${mx},${my} ${b.x},${b.y}`, mid: { x: (a.x + 2 * mx + b.x) / 4, y: (a.y + 2 * my + b.y) / 4 } };
+  const toward = (p: { x: number; y: number }) => {
+    const l = Math.hypot(mx - p.x, my - p.y);
+    return l > trim * 2 ? { x: p.x + ((mx - p.x) / l) * trim, y: p.y + ((my - p.y) / l) * trim } : p;
+  };
+  const s = trim ? toward(a) : a, e = trim ? toward(b) : b;
+  return { d: `M${s.x},${s.y} Q${mx},${my} ${e.x},${e.y}`, mid: { x: (a.x + 2 * mx + b.x) / 4, y: (a.y + 2 * my + b.y) / 4 } };
+}
+
+// ---------- strings on top / behind / hidden ----------
+type StringMode = "top" | "behind" | "hidden";
+const STRING_MODES: StringMode[] = ["top", "behind", "hidden"];
+function savedStringMode(): StringMode {
+  try {
+    const m = localStorage.getItem("pb.strings");
+    if (m === "top" || m === "behind" || m === "hidden") return m;
+  } catch {}
+  return "top";
+}
+let stringMode: StringMode = savedStringMode();
+
+function setStringMode(m: StringMode, quiet = false) {
+  stringMode = m;
+  document.documentElement.dataset.strings = m;
+  try {
+    localStorage.setItem("pb.strings", m);
+  } catch {}
+  document.querySelectorAll<HTMLElement>("[data-sm]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.sm === m)));
+  if (m === "hidden") S.edge = null;
+  if (S.board) drawStrings();
+  if (!quiet) toast(m === "top" ? "Strings on top" : m === "behind" ? "Strings behind the pins" : "Strings hidden");
 }
 
 function drawStrings() {
@@ -332,12 +370,14 @@ function drawStrings() {
     g.edges.push(e);
     groups.set(key, g);
   }
-  let out = "", tags = "";
+  let out = "", tags = "", hits = "";
   for (const g of groups.values()) {
-    const { d, mid } = stringPath(g.a, g.b);
+    // On top of the cards the string stops at the pushpin's rim, so it looks tied around the pin.
+    const { d, mid } = stringPath(g.a, g.b, stringMode === "top" ? 8 : 0);
     const sel = g.edges.some((e) => e.id === S.edge);
     const ids = g.edges.map((e) => e.id).join(" ");
-    out += `<path class="hit" d="${d}" data-edges="${ids}"/><path class="shadow" d="${d}"/><path class="string${sel ? " sel" : ""}" d="${d}"/>`;
+    hits += `<path class="hit" d="${d}" data-edges="${ids}"/>`;
+    out += `<path class="shadow" d="${d}"/><path class="string${sel ? " sel" : ""}" d="${d}"/>`;
     const labels = g.edges.map((e) => e.label).filter(Boolean) as string[];
     const text = labels.length ? labels.join(", ") : g.edges.length > 1 ? `×${g.edges.length}` : "";
     if (text) {
@@ -347,6 +387,7 @@ function drawStrings() {
   }
   if (rubber) out += `<path class="string rubber" d="${stringPath({ x: rubber.x1, y: rubber.y1 }, { x: rubber.x2, y: rubber.y2 }).d}"/>`;
   svg.innerHTML = out;
+  hitsSvg.innerHTML = hits;
   tagsSvg.innerHTML = tags;
   edgeTools();
 }
@@ -803,6 +844,7 @@ $("file-image").addEventListener("change", (e) => {
 
 // ---------- connect mode ----------
 function startConnect(from?: string) {
+  if (stringMode === "hidden") setStringMode("top");
   S.connect = true;
   S.connectFrom = from ?? null;
   $("b-connect").setAttribute("aria-pressed", "true");
@@ -1267,6 +1309,7 @@ const KEYS: [string, string][] = [
   ["Ctrl + / Ctrl −", "Zoom in / out"],
   ["Home, Ctrl+0", "Show everything"],
   ["F", "Zoom to the selection"],
+  ["L", "Strings: on top / behind the pins / hidden"],
   ["Esc", "Cancel a drag, close menus, clear the selection"],
 ];
 
@@ -1381,6 +1424,8 @@ document.addEventListener("keydown", (e) => {
   } else if (k === "F2" && S.selected.size === 1) {
     e.preventDefault();
     editPin([...S.selected][0]);
+  } else if (lower === "l") {
+    setStringMode(STRING_MODES[(STRING_MODES.indexOf(stringMode) + 1) % 3]);
   } else if (k === "Home") {
     fit();
   } else if (lower === "f" && S.selected.size) {
@@ -1643,6 +1688,13 @@ function setThemeIcon() {
 }
 setThemeIcon();
 applyCork();
+setStringMode(stringMode, true);
+// Clicking the mode that's already on goes to the next one (on phones only that button is shown).
+document.querySelectorAll<HTMLElement>("[data-sm]").forEach((b) =>
+  b.addEventListener("click", () =>
+    setStringMode(b.dataset.sm === stringMode ? STRING_MODES[(STRING_MODES.indexOf(stringMode) + 1) % 3] : (b.dataset.sm as StringMode)),
+  ),
+);
 $("b-theme").addEventListener("click", () => {
   const t: Theme = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
   document.documentElement.dataset.theme = t;

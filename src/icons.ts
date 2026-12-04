@@ -25,5 +25,9 @@ export const icons = {
   claude: `<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 1.5l1.6 5.2 5.4-.9-4 3.8 3 4.6-5.1-1.9L10 18.5l-.9-6.2-5.1 1.9 3-4.6-4-3.8 5.4.9z" fill="#d97757" stroke="#a5492b" stroke-width=".6"/></svg>`,
   sun: `<svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="4.2" fill="#ffd54f" stroke="#c98a00"/><g stroke="#c98a00" stroke-width="1.6" stroke-linecap="round"><path d="M10 1.5v2.2M10 16.3v2.2M1.5 10h2.2M16.3 10h2.2M4 4l1.5 1.5M14.5 14.5L16 16M4 16l1.5-1.5M14.5 5.5L16 4"/></g></svg>`,
   moon: `<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M13.5 2.5a7.5 7.5 0 1 0 4 12.2A6.2 6.2 0 0 1 13.5 2.5z" fill="#cfd8ff" stroke="#5a64a8"/></svg>`,
+  // Strings over / under a card, and hidden (our own simple drawings).
+  stringsTop: `<svg viewBox="0 0 20 20" aria-hidden="true"><rect x="5" y="4" width="10" height="12" rx="1" fill="#fff6c8" stroke="#8a7a3a"/><path d="M2 15Q10 4 18 9" fill="none" stroke="#c62828" stroke-width="2"/></svg>`,
+  stringsBehind: `<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2 15Q10 4 18 9" fill="none" stroke="#c62828" stroke-width="2"/><rect x="5" y="4" width="10" height="12" rx="1" fill="#fff6c8" stroke="#8a7a3a"/></svg>`,
+  stringsHidden: `<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2 15Q10 4 18 9" fill="none" stroke="#c62828" stroke-width="2" stroke-dasharray="2 2.5" opacity=".55"/><path d="M4 4l12 12" stroke="#555" stroke-width="1.8" stroke-linecap="round"/></svg>`,
   fit: `<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 7V3h4M13 3h4v4M17 13v4h-4M7 17H3v-4" fill="none" stroke="#2b5f8f" stroke-width="1.8"/></svg>`,
 };
