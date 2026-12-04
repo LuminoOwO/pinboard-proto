@@ -716,6 +716,28 @@ impl Board {
         }
     }
 
+    /// Puts exact versions of pins and lines back (undo / redo in the app): `pins` and `edges`
+    /// replace the ones with the same id (or come back if they're gone), `drop_pins` and
+    /// `drop_edges` are removed. Only the named ids are touched, so changes made meanwhile to
+    /// other pins (by the CLI or Claude) stay.
+    pub fn put_back(&mut self, pins: Vec<Pin>, drop_pins: &[String], edges: Vec<Edge>, drop_edges: &[String]) {
+        self.pins.retain(|p| !drop_pins.contains(&p.id));
+        self.edges.retain(|e| !drop_edges.contains(&e.id) && !drop_pins.contains(&e.from) && !drop_pins.contains(&e.to));
+        for p in pins {
+            match self.pins.iter_mut().find(|x| x.id == p.id) {
+                Some(x) => *x = p,
+                None => self.pins.push(p),
+            }
+        }
+        for e in edges {
+            match self.edges.iter_mut().find(|x| x.id == e.id) {
+                Some(x) => *x = e,
+                None => self.edges.push(e),
+            }
+        }
+        self.repair();
+    }
+
     /// Sanity fixes after loading a file someone edited by hand.
     pub fn repair(&mut self) {
         let ids: std::collections::HashSet<String> = self.pins.iter().map(|p| p.id.clone()).collect();

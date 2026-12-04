@@ -144,6 +144,11 @@ Tested:
   `parent` correctly.
 - CI: all release jobs green (Linux x86 + ARM Chromium, Windows, Android) on `build-check/first`.
 - The user installed the x86 `.deb` on Mint and it runs (dark theme, empty default board).
+- Undo/redo, the shortcuts and mouse additions: a Playwright script against the mock (28 checks: drag,
+  nudges, delete with its strings, colour of two pins, duplicate, new note + text, double-click cork,
+  Space/middle-drag pan, Esc during a drag, drop into a folder, Tab, Ctrl+C, menus, `?` window in light,
+  dark and at 390 px), plus the real Chromium app on the Rust backend (drag → Ctrl+Z → Ctrl+Y, Delete →
+  Ctrl+Z brings the pin and its string back), all checked against board.json via `pin --json ls`.
 - 2026-12-04, on the shared Claude laptop container (Intel Iris Xe, Xvfb, no GPU in the
   container, so Chromium draws in software): `scripts/build-linux.sh none` builds the Chromium
   app (9 min with a reused `.tools`). The app loads a CLI-made board (folder with a checklist
@@ -168,7 +173,13 @@ Not tested yet (good first jobs on the new PC):
 2. ~~String labels hidden under cards~~: fixed, labels are in their own `#tags` SVG above the pins.
 3. Link pins don't fetch a page title / favicon / preview image yet (could be done in Rust
    with reqwest when a link is added; keep it optional).
-4. Only removals can be undone (Ctrl+Z). Moves and edits can't.
+4. ~~Only removals can be undone~~: everything done in the app can be undone/redone now. The app diffs the
+   board it last saved against each result and keeps the before/after of the changed pins and lines;
+   undo/redo send those back with the `put_back` command (`Board::put_back` in pinboard-core), which only
+   touches those ids, so CLI/Claude changes to other pins in between survive. A drag + drop into a folder,
+   a colour change of several pins, and a burst of arrow-key nudges are one step each (`grouped()` /
+   `merge` keys in main.ts); a new note and its first text too. History is per board, in memory, 100 steps.
+   Changes from the CLI/Claude are not on the app's undo list.
 5. Notes/cards can't be resized (width is fixed per kind; only folder windows have a grip).
 6. Dragging a pin out of the From Claude tray uses HTML5 drag-and-drop, which Tauri disables
    on Windows when `dragDropEnabled` is on. The Place / Place all buttons always work.
@@ -182,6 +193,9 @@ Not tested yet (good first jobs on the new PC):
 11. ~~Boards panel list cramped; boards you weren't on showed bright blue (7.css styles any `aria-selected`,
     even "false"); unreadable in dark once that was fixed~~: fixed (listbox shape, own colours, both themes).
 12. Smoothness with many pins is still untested on a GPU (the 300-pin check above ran in software).
+13. ~~All dialogs were invisible~~ (7.css hides `.window[role=dialog]` unless it's the URL `:target`, and
+    its selector beat `.pb-dialog`): fixed. Link, File, Folder, Edit, Rename, Delete… dialogs show again.
+    If the user's installed 0.1.0 build has no dialogs, that's why.
 
 ## 10. Setting up the new PC (admin rights)
 

@@ -23,12 +23,15 @@ they never mess up your layout.
 
 ### Using it
 
-- **Move around:** drag empty cork to pan, mouse wheel to zoom (Shift+wheel scrolls sideways), pinch on touch screens.
-- **Pins:** drag to move, double-click to open or edit, right-click (long-press on phones) for everything else: colour, string, take out of folder, remove.
+- **Move around:** drag empty cork to pan (Space+drag or the middle mouse button pan over pins too), mouse wheel to zoom (Shift+wheel scrolls sideways), pinch on touch screens.
+- **Pins:** drag to move (Esc while dragging puts it back), double-click to open or edit, double-click empty cork for a new note, right-click (long-press on phones) for everything else: colour, string, duplicate, take out of folder, remove.
 - **String:** drag from one pushpin to another, or use the String button and click two pins. Click a string to label or cut it.
 - **Folders:** drop pins onto an open folder window (or a folded folder) to put them in. The ‒ button folds it. Select several pins first (Shift+drag a box, Shift+click) and press Folder to make a folder around them.
 - **Paste:** a picture, a web address, a path or plain text (becomes a note). Files and folders dropped from your file manager get pinned where you drop them.
-- **Keys:** `N` new note, `Delete` remove, `Ctrl+Z` undo remove, `Ctrl+A` select all, `Ctrl+0` show everything, `Esc` close/cancel.
+- **Undo:** `Ctrl+Z` / `Ctrl+Y` (or `Ctrl+Shift+Z`) undo and redo everything you do on a board: moves, edits, colours, folders, strings, adding and removing.
+- **Keys:** `N` new note, `Enter` open, `F2` edit, `Delete` remove, `Ctrl+D` duplicate, `Ctrl+C`/`Ctrl+X` copy/cut as text,
+  `Ctrl+G` folder around the selection, `Ctrl+A` select all, `Tab` next pin, arrow keys move the selection (Shift: further),
+  `Home`/`Ctrl+0` show everything, `F` zoom to the selection, `Esc` close/cancel. `?` (or right-click the cork) lists them all.
 - **Boards:** the Boards button switches, makes, renames and deletes boards.
 
 ## The `pin` command

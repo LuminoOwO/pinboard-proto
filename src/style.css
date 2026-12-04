@@ -264,7 +264,8 @@ button { font: var(--font); }
 .mi-icon svg { width: 16px; height: 16px; }
 
 .shade { position: fixed; inset: 0; z-index: 999; background: rgba(0, 0, 0, 0.25); }
-.pb-dialog { position: fixed; left: 50%; top: 42%; transform: translate(-50%, -50%); z-index: 1000; width: min(440px, calc(100vw - 24px)); opacity: 1; visibility: visible; }
+/* 7.css hides .window[role=dialog] unless it is the URL :target; match its selector to show ours. */
+.window.pb-dialog[role="dialog"] { position: fixed; left: 50%; top: 42%; transform: translate(-50%, -50%); z-index: 1000; width: min(440px, calc(100vw - 24px)); max-height: calc(100vh - 24px); overflow: auto; opacity: 1; visibility: visible; }
 .pb-dialog .field { margin-bottom: 10px; }
 .pb-dialog label { display: block; margin-bottom: 4px; }
 .pb-dialog input, .pb-dialog textarea { width: 100%; }
@@ -319,6 +320,16 @@ button { font: var(--font); }
 /* Menu rows: icon in the Windows 7 gutter, label after the line. */
 .pb-menu [role="menuitem"] > button { padding: 4px 18px 4px 6px !important; gap: 14px; }
 .pb-menu .mi-icon { width: 16px; }
+.pb-menu .mi-label { flex: 1; text-align: left; }
+.pb-menu .mi-hint { margin-left: 18px; opacity: 0.6; font-size: 11px; white-space: nowrap; }
+#plane.space-pan, #plane.space-pan * { cursor: grab !important; }
+.window.pb-dialog.wide[role="dialog"] { width: min(620px, calc(100vw - 24px)); }
+/* Undo 7.css's list-view table look (white box, fixed columns, no wrapping). */
+.keys { width: 100%; border: 0; border-collapse: collapse; background: none; table-layout: auto; white-space: normal; font-size: 12px; margin: 2px 0 4px; color: inherit; }
+.keys tr > td { height: auto; border: 0; padding: 3px 14px 3px 0; vertical-align: top; white-space: normal; overflow: visible; }
+.keys td:first-child { white-space: nowrap; }
+.keys kbd { font: 11px "Segoe UI", "Noto Sans", sans-serif; padding: 1px 5px; border: 1px solid rgba(0, 0, 0, 0.3); border-bottom-width: 2px; border-radius: 3px; background: rgba(255, 255, 255, 0.6); }
+:root[data-theme="dark"] .keys kbd { background: rgba(255, 255, 255, 0.08); border-color: rgba(255, 255, 255, 0.3); }
 .pb-menu .mi-custom { padding-left: 6px; gap: 14px; }
 
 /* 7.css pulses every focused button forever; on Windows 7 only a dialog's default button did that. */

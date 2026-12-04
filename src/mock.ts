@@ -154,6 +154,15 @@ export async function mock(cmd: string, a: Record<string, any>): Promise<unknown
       for (const e of r.edges) if (!b.edges.some((x) => x.id === e.id)) b.edges.push(e);
       return save(b);
     }
+    case "put_back": {
+      const b = board(a.board);
+      const drop = new Set(a.dropPins as string[]), dropE = new Set(a.dropEdges as string[]);
+      b.pins = b.pins.filter((x) => !drop.has(x.id));
+      b.edges = b.edges.filter((e) => !dropE.has(e.id) && !drop.has(e.from) && !drop.has(e.to));
+      for (const p of a.pins as Pin[]) { const i = b.pins.findIndex((x) => x.id === p.id); if (i >= 0) b.pins[i] = structuredClone(p); else b.pins.push(structuredClone(p)); }
+      for (const e of a.edges as Edge[]) { const i = b.edges.findIndex((x) => x.id === e.id); if (i >= 0) b.edges[i] = { ...e }; else b.edges.push({ ...e }); }
+      return save(b);
+    }
     case "connect": {
       const b = board(a.board);
       if (a.from === a.to) throw "a pin can't connect to itself";

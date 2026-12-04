@@ -159,6 +159,14 @@ fn remove_pins(app: State<App>, board: String, ids: Vec<String>) -> Res<RemoveRe
 
 /// Undo for remove_pins: puts the pins and lines back as they were.
 #[tauri::command]
+fn put_back(app: State<App>, board: String, pins: Vec<Pin>, drop_pins: Vec<String>, edges: Vec<Edge>, drop_edges: Vec<String>) -> Res<Change> {
+    change(&app, &board, |b| {
+        b.put_back(pins, &drop_pins, edges, &drop_edges);
+        Ok(None)
+    })
+}
+
+#[tauri::command]
 fn restore(app: State<App>, board: String, removed: Removed) -> Res<Change> {
     change(&app, &board, |b| {
         for p in removed.pins {
@@ -445,6 +453,7 @@ pub fn run() {
             set_parent,
             remove_pins,
             restore,
+            put_back,
             connect,
             disconnect,
             fold,

@@ -448,6 +448,52 @@ mod tests {
     }
 
     #[test]
+    fn put_back_undoes_a_change_and_keeps_other_edits() {
+        let (_d, s) = store();
+        let id = s.resolve(None).unwrap();
+        let (before, _) = s
+            .update(&id, |b| {
+                let a = b.add_pin(note("rack"))?;
+                let c = b.add_pin(note("switch"))?;
+                b.connect(&a.id, &c.id, Some("same shelf".into()))?;
+                Ok(())
+            })
+            .unwrap();
+        // The app's change: move p1, relabel nothing, remove the line, add a pin.
+        let (after, _) = s
+            .update(&id, |b| {
+                b.move_pin("p1", 900.0, 900.0)?;
+                b.disconnect("p1", Some("p2"))?;
+                b.add_pin(note("new"))?;
+                Ok(())
+            })
+            .unwrap();
+        let added = after.pins.iter().find(|p| p.text == "new").unwrap().id.clone();
+        // Meanwhile the CLI edits p2.
+        s.update(&id, |b| b.update_pin("p2", PinPatch { text: Some("switch, 24 ports".into()), ..Default::default() }).map(|_| ())).unwrap();
+        // Undo: the old p1 and the line back, the new pin gone.
+        let (b, _) = s
+            .update(&id, |b| {
+                b.put_back(vec![before.pin("p1").unwrap().clone()], &[added.clone()], before.edges.clone(), &[]);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(b.pin("p1").unwrap().x, before.pin("p1").unwrap().x);
+        assert_eq!(b.edges, before.edges);
+        assert!(b.pin(&added).is_none());
+        assert_eq!(b.pin("p2").unwrap().text, "switch, 24 ports");
+        // Redo brings the same pin (same id) back.
+        let (b, _) = s
+            .update(&id, |b| {
+                b.put_back(vec![after.pin(&added).unwrap().clone()], &[], vec![], &[before.edges[0].id.clone()]);
+                Ok(())
+            })
+            .unwrap();
+        assert!(b.pin(&added).is_some());
+        assert!(b.edges.is_empty());
+    }
+
+    #[test]
     fn lines_connect_once_and_go_with_their_pins() {
         let (_d, s) = store();
         let id = s.resolve(None).unwrap();

@@ -1,7 +1,7 @@
 import "7.css/dist/7.css";
 import "./style.css";
 import { api, assetUrlNow, init, inTauri, onBoardChanged, onFileDrop } from "./api";
-import type { Board, BoardSummary, Edge, Kind, Pin, Removed } from "./types";
+import type { Board, BoardSummary, Edge, Kind, Pin } from "./types";
 import { COLORS, FOLDED_H, FOLDED_W, FOLDER_H } from "./types";
 import { icons } from "./icons";
 import { closeDialog, closeMenu, confirmBox, dialog, esc, h, menu, toast } from "./ui";
@@ -26,7 +26,8 @@ const S = {
   edge: null as string | null,
   connect: false,
   connectFrom: null as string | null,
-  undo: [] as { board: string; removed: Removed }[],
+  /** The board as last saved (S.board gets moved in place while dragging). Undo diffs against it. */
+  base: null as Board | null,
   busy: 0,
 };
 
@@ -108,7 +109,11 @@ function zoomAt(sx: number, sy: number, factor: number) {
 
 function fit() {
   const b = S.board;
-  const vis = b ? b.pins.filter((p) => !p.inbox && !hidden(p)) : [];
+  fitTo(b ? b.pins.filter((p) => !p.inbox && !hidden(p)) : []);
+}
+
+/** Zooms so these pins fill the window (at most 120 %). */
+function fitTo(vis: Pin[]) {
   if (!vis.length) {
     S.view = { x: 80, y: 90, z: 1 };
     return applyView();
@@ -367,10 +372,19 @@ function edgeTools() {
 }
 
 // ---------- talking to the backend ----------
-async function run<T extends { board: Board }>(f: () => Promise<T>): Promise<T | null> {
+interface RunOpts {
+  /** false: don't put this on the undo list (undo/redo themselves). */
+  record?: boolean;
+  /** Steps with the same key in a row become one undo step (a drag + drop into a folder, arrow nudges). */
+  merge?: string;
+}
+
+async function run<T extends { board: Board }>(f: () => Promise<T>, opts: RunOpts = {}): Promise<T | null> {
   S.busy++;
+  const base = S.base;
   try {
     const r = await f();
+    if (opts.record !== false && base && r.board.id === base.id) record(base, r.board, opts.merge ?? groupKey);
     setBoard(r.board);
     return r;
   } catch (err) {
@@ -382,10 +396,128 @@ async function run<T extends { board: Board }>(f: () => Promise<T>): Promise<T |
   }
 }
 
+// ---------- undo / redo ----------
+// Every change made through run() is compared with the board as it was saved before, and the
+// pins and lines that differ are kept (before and after). Undo puts the "before" versions back
+// through put_back, redo the "after" ones. Only those ids are touched, so changes the CLI or
+// Claude make to other pins in between stay.
+type Snap = { pins: Map<string, Pin | null>; edges: Map<string, Edge | null> };
+interface Step { label: string; before: Snap; after: Snap; key?: string; t: number }
+const history = new Map<string, { undo: Step[]; redo: Step[] }>();
+let groupKey: string | undefined;
+
+function hist(board = S.board?.id ?? "") {
+  let x = history.get(board);
+  if (!x) history.set(board, (x = { undo: [], redo: [] }));
+  return x;
+}
+
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+
+function stepLabel(st: Step): string {
+  const added = [...st.before.pins].filter(([, v]) => !v).length;
+  const removed = [...st.after.pins].filter(([, v]) => !v).length;
+  if (added && !removed) return added === 1 ? "add pin" : `add ${added} pins`;
+  if (removed && !added) return removed === 1 ? "remove pin" : `remove ${removed} pins`;
+  if (!st.before.pins.size) return "string";
+  const keys = new Set<string>();
+  for (const [id, a] of st.before.pins) {
+    const b = st.after.pins.get(id);
+    if (!a || !b) continue;
+    for (const k of new Set([...Object.keys(a), ...Object.keys(b)]) as Set<keyof Pin>) {
+      if (k !== "updated" && (a[k] || b[k]) && !same(a[k], b[k])) keys.add(k); // absent, false and "" count as the same
+    }
+  }
+  if ([...keys].every((k) => k === "x" || k === "y")) return "move";
+  if (keys.has("parent")) return "move into folder";
+  if (keys.has("folded")) return "fold";
+  if (keys.has("color") && keys.size === 1) return "colour";
+  if ((keys.has("w") || keys.has("h")) && [...keys].every((k) => ["w", "h", "x", "y"].includes(k))) return "resize";
+  return "edit";
+}
+
+function record(a: Board, b: Board, key?: string) {
+  const st: Step = { label: "", before: { pins: new Map(), edges: new Map() }, after: { pins: new Map(), edges: new Map() }, key, t: Date.now() };
+  const ap = new Map(a.pins.map((p) => [p.id, p])), bp = new Map(b.pins.map((p) => [p.id, p]));
+  for (const id of new Set([...ap.keys(), ...bp.keys()])) {
+    const x = ap.get(id) ?? null, y = bp.get(id) ?? null;
+    if (same(x, y)) continue;
+    st.before.pins.set(id, x && structuredClone(x));
+    st.after.pins.set(id, y && structuredClone(y));
+  }
+  const ae = new Map(a.edges.map((e) => [e.id, e])), be = new Map(b.edges.map((e) => [e.id, e]));
+  for (const id of new Set([...ae.keys(), ...be.keys()])) {
+    const x = ae.get(id) ?? null, y = be.get(id) ?? null;
+    if (same(x, y)) continue;
+    st.before.edges.set(id, x && { ...x });
+    st.after.edges.set(id, y && { ...y });
+  }
+  if (!st.before.pins.size && !st.before.edges.size) return;
+  const hs = hist(b.id);
+  const last = hs.undo[hs.undo.length - 1];
+  if (key && last?.key === key && st.t - last.t < 30000) {
+    // Same gesture: keep the oldest "before" and the newest "after" of every id.
+    for (const k of ["pins", "edges"] as const) {
+      for (const [id, v] of st.before[k] as Map<string, any>) if (!last.before[k].has(id)) (last.before[k] as Map<string, any>).set(id, v);
+      for (const [id, v] of st.after[k] as Map<string, any>) (last.after[k] as Map<string, any>).set(id, v);
+      for (const [id, v] of [...last.before[k]] as [string, any][]) if (same(v, last.after[k].get(id))) { last.before[k].delete(id); last.after[k].delete(id); }
+    }
+    last.t = st.t;
+    if (!last.before.pins.size && !last.before.edges.size) hs.undo.pop();
+    else last.label = stepLabel(last);
+  } else {
+    st.label = stepLabel(st);
+    hs.undo.push(st);
+    if (hs.undo.length > 100) hs.undo.shift();
+  }
+  hs.redo = [];
+}
+
+/** Runs several changes as one undo step. */
+async function grouped<T>(f: () => Promise<T>): Promise<T> {
+  const outer = groupKey;
+  groupKey = outer ?? `g${Date.now()}${Math.random()}`;
+  try {
+    return await f();
+  } finally {
+    groupKey = outer;
+  }
+}
+
+async function applySnap(target: Snap) {
+  const b = S.board!.id;
+  const pins = [...target.pins.values()].filter(Boolean) as Pin[];
+  const dropPins = [...target.pins].filter(([, v]) => !v).map(([k]) => k);
+  const edges = [...target.edges.values()].filter(Boolean) as Edge[];
+  const dropEdges = [...target.edges].filter(([, v]) => !v).map(([k]) => k);
+  const r = await run(() => api.putBack(b, pins, dropPins, edges, dropEdges), { record: false });
+  if (r) select(pins.filter((p) => !p.inbox && !hidden(p)).map((p) => p.id));
+  return !!r;
+}
+
+async function undo() {
+  if (!S.board) return;
+  const hs = hist();
+  const st = hs.undo.pop();
+  if (!st) return toast("Nothing to undo");
+  if (await applySnap(st.before)) hs.redo.push(st);
+  else hs.undo.push(st);
+}
+
+async function redo() {
+  if (!S.board) return;
+  const hs = hist();
+  const st = hs.redo.pop();
+  if (!st) return toast("Nothing to redo");
+  if (await applySnap(st.after)) hs.undo.push(st);
+  else hs.redo.push(st);
+}
+
 function setBoard(b: Board) {
   const switched = S.board?.id !== b.id;
   if (!switched && S.board && b.rev < S.board.rev) return; // an older answer
   S.board = b;
+  S.base = structuredClone(b);
   if (switched) {
     rendered.clear();
     pinsEl.innerHTML = "";
@@ -435,9 +567,14 @@ async function refreshBoards() {
 }
 
 // ---------- adding things ----------
+/** New notes and the undo key of their creation: the first text typed joins that step. */
+const freshNotes = new Map<string, string>();
+
 async function addNote(at = centre(), parent?: string) {
-  const r = await run(() => api.addPin(S.board!.id, { kind: "note", text: "", x: at.x - 110, y: at.y - 60, parent }));
+  const key = `note${Date.now()}${Math.random()}`;
+  const r = await run(() => api.addPin(S.board!.id, { kind: "note", text: "", x: at.x - 110, y: at.y - 60, parent }), { merge: key });
   if (r?.pin) {
+    freshNotes.set(r.pin.id, key);
     select([r.pin.id]);
     requestAnimationFrame(() => editNote(r.pin!.id));
   }
@@ -531,8 +668,10 @@ function editNote(id: string) {
     if (done) return;
     done = true;
     rendered.delete(id);
-    if (save && ta.value !== (p.text ?? "")) run(() => api.updatePin(S.board!.id, id, { text: ta.value }));
-    else if (!save && !p.text && !p.title) run(() => api.removePins(S.board!.id, [id]));
+    const merge = freshNotes.get(id);
+    freshNotes.delete(id);
+    if (save && ta.value !== (p.text ?? "")) run(() => api.updatePin(S.board!.id, id, { text: ta.value }), { merge });
+    else if (!save && !p.text && !p.title) run(() => api.removePins(S.board!.id, [id]), { merge });
     else render();
   };
   ta.addEventListener("blur", () => finish(true));
@@ -561,8 +700,6 @@ async function removeSelected() {
   const board = S.board.id;
   const r = await run(() => api.removePins(board, ids));
   if (r) {
-    S.undo.push({ board, removed: r.removed });
-    if (S.undo.length > 30) S.undo.shift();
     toast(`Removed ${ids.length === 1 ? `"${label(r.removed.pins.find((p) => p.id === ids[0]))}"` : `${ids.length} pins`}`, "info", { label: "Undo", run: undo });
   }
 }
@@ -572,12 +709,6 @@ function label(p?: Pin) {
   return p.title || (p.text ?? "").split("\n").find((l) => l.trim())?.replace(/^\s*[-*] \[.\]\s?/, "").slice(0, 40) || domain(p.url) || baseName(p.path) || p.asset || p.kind;
 }
 
-async function undo() {
-  const u = S.undo.pop();
-  if (!u) return;
-  if (S.board?.id !== u.board) await openBoard(u.board);
-  run(() => api.restore(u.board, u.removed));
-}
 
 async function toggleCheck(id: string, line: number, on: boolean) {
   const p = byId(id);
@@ -602,25 +733,29 @@ function pinMenu(id: string, x: number, y: number) {
   const b = S.board!.id;
   const swatches = `<span class="mi-icon"></span><span class="swatches">${COLORS.map((c) => `<button class="sw c-${c}" data-c="${c}" title="${c}" aria-label="${c}"></button>`).join("")}</span>`;
   const items = [
-    p.kind === "note" ? { label: "Edit text", icon: icons.note, run: () => editNote(id) } : null,
+    p.kind === "note" ? { label: "Edit text", icon: icons.note, hint: "Enter", run: () => editNote(id) } : null,
     p.kind === "link" ? { label: "Open link", icon: icons.link, run: () => openPin(id) } : null,
     p.kind === "file" || p.kind === "dir" || p.kind === "image" ? { label: "Open", icon: p.kind === "dir" ? icons.dir : icons.file, run: () => openPin(id) } : null,
     (p.kind === "file" || p.kind === "image") && inTauri ? { label: "Show in folder", icon: icons.dir, run: () => api.revealPin(b, id).catch((e) => toast(String(e), "error")) } : null,
     p.kind === "folder" ? { label: p.folded ? "Unfold" : "Fold", icon: icons.dir, run: () => run(() => api.fold(b, id, !p.folded)) } : null,
-    { label: "Edit…", run: () => editPin(id) },
+    { label: "Edit…", hint: "F2", run: () => editPin(id) },
+    p.kind !== "folder" ? { label: S.selected.size > 1 ? "Duplicate pins" : "Duplicate", hint: "Ctrl+D", run: duplicate } : null,
+    { label: "Copy as text", hint: "Ctrl+C", run: copySelected },
     { label: "String to…", icon: icons.string, run: () => startConnect(id) },
     p.parent ? { label: "Take out of folder", run: () => run(() => api.setParent(b, id, null)) } : null,
-    S.selected.size > 1 ? { label: `Folder around ${S.selected.size} pins…`, icon: icons.newFolder, run: newFolder } : null,
+    S.selected.size > 1 ? { label: `Folder around ${S.selected.size} pins…`, icon: icons.newFolder, hint: "Ctrl+G", run: newFolder } : null,
     { divider: true },
     { html: swatches },
     { divider: true },
-    { label: S.selected.size > 1 ? `Remove ${S.selected.size} pins` : "Remove", run: removeSelected },
+    { label: S.selected.size > 1 ? `Remove ${S.selected.size} pins` : "Remove", hint: "Del", run: removeSelected },
   ].filter(Boolean) as any[];
   const ul = menu(x, y, items);
   ul.querySelectorAll<HTMLButtonElement>(".sw").forEach((s) =>
     s.addEventListener("click", () => {
       closeMenu();
-      for (const sid of S.selected) run(() => api.updatePin(b, sid, { color: s.dataset.c }));
+      grouped(async () => {
+        for (const sid of [...S.selected]) await run(() => api.updatePin(b, sid, { color: s.dataset.c }));
+      });
     }),
   );
 }
@@ -628,7 +763,7 @@ function pinMenu(id: string, x: number, y: number) {
 function planeMenu(x: number, y: number) {
   const at = toWorld(x, y);
   menu(x, y, [
-    { label: "Note here", icon: icons.note, run: () => addNote(at) },
+    { label: "Note here", icon: icons.note, hint: "N", run: () => addNote(at) },
     { label: "Link here…", icon: icons.link, run: () => addLink(at) },
     { label: "Picture…", icon: icons.image, run: () => pickImages(at) },
     { label: "File or folder…", icon: icons.file, run: () => addPath(at) },
@@ -637,9 +772,21 @@ function planeMenu(x: number, y: number) {
       if (v?.name.trim()) run(() => api.makeFolder(S.board!.id, v.name.trim(), [], at.x, at.y));
     } },
     { divider: true },
-    { label: "Show everything", icon: icons.fit, run: fit },
-    S.undo.length ? { label: "Undo remove", run: undo } : { label: "Undo remove", disabled: true },
+    { label: "Show everything", icon: icons.fit, hint: "Home", run: fit },
+    { divider: true },
+    undoItem("undo"),
+    undoItem("redo"),
+    { label: "Keyboard shortcuts", hint: "?", run: showKeys },
   ]);
+}
+
+function undoItem(which: "undo" | "redo") {
+  const hs = hist();
+  const st = which === "undo" ? hs.undo[hs.undo.length - 1] : hs.redo[hs.redo.length - 1];
+  const name = which === "undo" ? "Undo" : "Redo";
+  return st
+    ? { label: `${name} ${st.label}`, hint: which === "undo" ? "Ctrl+Z" : "Ctrl+Y", run: which === "undo" ? undo : redo }
+    : { label: name, hint: which === "undo" ? "Ctrl+Z" : "Ctrl+Y", disabled: true };
 }
 
 let pickAt = centre();
@@ -684,7 +831,7 @@ function connectClick(id: string) {
 // ---------- pointer handling ----------
 type Drag =
   | { kind: "pan"; sx: number; sy: number; vx: number; vy: number }
-  | { kind: "pins"; sx: number; sy: number; start: Map<string, { x: number; y: number }>; moved: boolean; id: string }
+  | { kind: "pins"; sx: number; sy: number; start: Map<string, { x: number; y: number }>; moved: boolean; id: string; additive: boolean }
   | { kind: "string"; from: string }
   | { kind: "resize"; id: string; sx: number; sy: number; w: number; h: number }
   | { kind: "box"; sx: number; sy: number; add: boolean };
@@ -694,6 +841,8 @@ const pointers = new Map<number, { x: number; y: number }>();
 let pinch: { d: number; z: number; cx: number; cy: number } | null = null;
 let longPress = 0;
 let lastClick = { id: "", t: 0 };
+let lastCork = { t: 0, x: 0, y: 0 };
+let spaceDown = false;
 
 function interactive(t: EventTarget | null) {
   return t instanceof Element && !!t.closest("input, textarea, a, select, label, [contenteditable], .title-bar-controls button, [data-unfold]");
@@ -708,6 +857,14 @@ plane.addEventListener("pointerdown", (e) => {
     pinch = { d: Math.hypot(a.x - b.x, a.y - b.y), z: S.view.z, cx: (a.x + b.x) / 2, cy: (a.y + b.y) / 2 };
     drag = { kind: "pan", sx: pinch.cx, sy: pinch.cy, vx: S.view.x, vy: S.view.y };
     clearTimeout(longPress);
+    return;
+  }
+  // Middle button, or Space held: pan, even over pins.
+  if (e.button === 1 || (spaceDown && e.button === 0)) {
+    e.preventDefault(); // (this also cancels the mousedown event that would follow)
+    if (e.button === 1) middlePressed = true;
+    plane.setPointerCapture(e.pointerId);
+    drag = { kind: "pan", sx: e.clientX, sy: e.clientY, vx: S.view.x, vy: S.view.y };
     return;
   }
   if (e.button === 2 || interactive(e.target)) return;
@@ -759,7 +916,7 @@ plane.addEventListener("pointerdown", (e) => {
       const mp = byId(mid);
       if (mp) start.set(mid, { x: mp.x, y: mp.y });
     }
-    drag = { kind: "pins", sx: e.clientX, sy: e.clientY, start, moved: false, id };
+    drag = { kind: "pins", sx: e.clientX, sy: e.clientY, start, moved: false, id, additive: e.shiftKey || e.ctrlKey || e.metaKey };
     if (e.pointerType !== "mouse") {
       longPress = window.setTimeout(() => {
         if (drag?.kind === "pins" && !drag.moved) {
@@ -887,6 +1044,8 @@ plane.addEventListener("pointerup", async (e) => {
     case "pins": {
       pinsEl.querySelectorAll(".dragging, .drop-target").forEach((x) => x.classList.remove("dragging", "drop-target"));
       if (!d.moved) {
+        // A plain click (no drag) on one pin of a multi-selection selects just that pin.
+        if (!d.additive && S.selected.size > 1) select([d.id]);
         const now = Date.now();
         if (lastClick.id === d.id && now - lastClick.t < 400) {
           lastClick = { id: "", t: 0 };
@@ -897,15 +1056,27 @@ plane.addEventListener("pointerup", async (e) => {
       const roots = topLevel([...S.selected]).filter((id) => d.start.has(id));
       const moves = roots.map((id) => ({ id, x: d.start.get(id)!.x + Math.round((e.clientX - d.sx) / S.view.z), y: d.start.get(id)!.y + Math.round((e.clientY - d.sy) / S.view.z) }));
       const target = dropFolder(e.clientX, e.clientY, d.id);
-      const r = await run(() => api.movePins(b, moves));
-      if (!r) return;
-      // Into a folder, or out of the one it was in.
-      for (const id of roots) {
-        const p = byId(id);
-        if (!p) continue;
-        if (target && target.id !== p.parent) await run(() => api.setParent(b, id, target.id));
-        else if (!target && p.parent) await run(() => api.setParent(b, id, null));
-      }
+      await grouped(async () => {
+        const r = await run(() => api.movePins(b, moves));
+        if (!r) return;
+        // Into a folder, or out of the one it was in.
+        for (const id of roots) {
+          const p = byId(id);
+          if (!p) continue;
+          if (target && target.id !== p.parent) await run(() => api.setParent(b, id, target.id));
+          else if (!target && p.parent) await run(() => api.setParent(b, id, null));
+        }
+      });
+      break;
+    }
+    case "pan": {
+      // Double-click on bare cork: a new note there.
+      if (e.pointerType !== "mouse" || e.button !== 0 || Math.hypot(e.clientX - d.sx, e.clientY - d.sy) > 4) break;
+      const now = Date.now();
+      if (now - lastCork.t < 400 && Math.hypot(e.clientX - lastCork.x, e.clientY - lastCork.y) < 8 && !S.connect) {
+        lastCork.t = 0;
+        addNote(toWorld(e.clientX, e.clientY));
+      } else lastCork = { t: now, x: e.clientX, y: e.clientY };
       break;
     }
     case "string": {
@@ -983,45 +1154,271 @@ pinsEl.addEventListener("click", (e) => {
 });
 
 // ---------- keyboard, paste ----------
+const mod = (e: KeyboardEvent) => e.ctrlKey || e.metaKey;
+const typing = (t: EventTarget | null) => t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement || (t instanceof HTMLElement && t.isContentEditable);
+
+/** Arrow keys move the selection; a burst of presses is one save and one undo step. */
+let nudgeTimer = 0;
+function nudge(dx: number, dy: number) {
+  const ids = topLevel([...S.selected]);
+  const moved = new Set<string>();
+  for (const id of ids) {
+    moved.add(id);
+    if (byId(id)?.kind === "folder") descendants(id).forEach((k) => moved.add(k.id));
+  }
+  for (const id of moved) {
+    const p = byId(id);
+    if (!p) continue;
+    p.x += dx;
+    p.y += dy;
+    const el = pinsEl.querySelector<HTMLElement>(`[data-id="${id}"]`);
+    if (el) place(el, p);
+  }
+  drawStrings();
+  clearTimeout(nudgeTimer);
+  const b = S.board!.id;
+  nudgeTimer = window.setTimeout(() => {
+    const moves = ids.map((id) => byId(id)).filter(Boolean).map((p) => ({ id: p!.id, x: p!.x, y: p!.y }));
+    if (moves.length) run(() => api.movePins(b, moves), { merge: `nudge:${ids.join(",")}` });
+  }, 350);
+}
+
+async function duplicate() {
+  if (!S.board) return;
+  const src = topLevel([...S.selected]).map(byId).filter((p): p is Pin => !!p && p.kind !== "folder");
+  if (!src.length) return toast(S.selected.size ? "Folders can't be duplicated yet" : "Select something to duplicate first");
+  const b = S.board.id;
+  const made: string[] = [];
+  await grouped(async () => {
+    for (const p of src) {
+      const r = await run(() =>
+        api.addPin(b, { kind: p.kind, title: p.title, text: p.text, url: p.url, path: p.path, asset: p.asset, color: p.color, parent: p.parent, x: p.x + 24, y: p.y + 24, w: p.w }),
+      );
+      if (r?.pin) made.push(r.pin.id);
+    }
+  });
+  select(made);
+}
+
+/** What a pin says, as plain text (for the clipboard). */
+function pinText(p: Pin): string {
+  switch (p.kind) {
+    case "note": return [p.title, p.text].filter(Boolean).join("\n");
+    case "link": return p.title && p.title !== p.url ? `${p.title} ${p.url}` : p.url ?? "";
+    case "file": case "dir": return p.path ?? "";
+    case "image": return p.url || p.title || p.asset || "";
+    default: return p.title ?? "";
+  }
+}
+
+async function copySelected(): Promise<boolean> {
+  const ps = [...S.selected].map(byId).filter((p): p is Pin => !!p);
+  if (!ps.length) return false;
+  try {
+    await navigator.clipboard.writeText(ps.map(pinText).filter(Boolean).join("\n\n"));
+    toast(ps.length === 1 ? "Copied" : `Copied ${ps.length} pins as text`);
+    return true;
+  } catch (err) {
+    toast(`Couldn't copy: ${err}`, "error");
+    return false;
+  }
+}
+
+/** Tab / Shift+Tab: next or previous pin (top to bottom, left to right), brought into view. */
+function cycle(back: boolean) {
+  const vis = S.board!.pins.filter((p) => !p.inbox && !hidden(p)).sort((a, b) => a.y - b.y || a.x - b.x);
+  if (!vis.length) return;
+  const cur = vis.findIndex((p) => S.selected.has(p.id));
+  const next = vis[cur < 0 ? (back ? vis.length - 1 : 0) : (cur + (back ? -1 : 1) + vis.length) % vis.length];
+  select([next.id]);
+  reveal(next);
+}
+
+/** Pans (without zooming) so the pin is inside the window. */
+function reveal(p: Pin) {
+  const r = rect(p), z = S.view.z;
+  const sx = r.x * z + S.view.x, sy = r.y * z + S.view.y, pw = plane.clientWidth, ph = plane.clientHeight;
+  if (sx < 20 || sy < 70 || sx + r.w * z > pw - 20 || sy + r.h * z > ph - 20) {
+    S.view.x = pw / 2 - (r.x + r.w / 2) * z;
+    S.view.y = ph / 2 - (r.y + r.h / 2) * z;
+    applyView();
+  }
+}
+
+const KEYS: [string, string][] = [
+  ["Ctrl+Z", "Undo"],
+  ["Ctrl+Y, Ctrl+Shift+Z", "Redo"],
+  ["N, double-click the cork", "New note"],
+  ["Enter", "Open (edit a note, open a link or file, fold a folder)"],
+  ["F2", "Edit title, text, address or path"],
+  ["Del, Backspace", "Remove the selection"],
+  ["Ctrl+D", "Duplicate"],
+  ["Ctrl+C / Ctrl+X", "Copy / cut as text"],
+  ["Ctrl+V", "Paste a picture, link, path or text as a pin"],
+  ["Ctrl+G", "Folder around the selection"],
+  ["Ctrl+A", "Select everything"],
+  ["Tab, Shift+Tab", "Next / previous pin"],
+  ["Arrow keys", "Move the selection (Shift: further); nothing selected: pan"],
+  ["Shift+drag, Ctrl+click", "Box-select, add to the selection"],
+  ["Space+drag, middle drag", "Pan, also over pins"],
+  ["Wheel, Ctrl+wheel, pinch", "Zoom (Shift+wheel: pan sideways)"],
+  ["Ctrl + / Ctrl −", "Zoom in / out"],
+  ["Home, Ctrl+0", "Show everything"],
+  ["F", "Zoom to the selection"],
+  ["Esc", "Cancel a drag, close menus, clear the selection"],
+];
+
+function showKeys() {
+  const rows = KEYS.map(([k, v]) => `<tr><td>${k.split(", ").map((x) => `<kbd>${esc(x)}</kbd>`).join(" ")}</td><td>${esc(v)}</td></tr>`).join("");
+  dialog("Keyboard and mouse", [], "Close", `<table class="keys">${rows}</table>`, { cancel: false, wide: true });
+}
+
+/** Esc during a drag: put everything back where it was. */
+function cancelDrag(): boolean {
+  if (!drag) return false;
+  const d = drag;
+  drag = null;
+  if (d.kind === "pins") {
+    for (const [id, st] of d.start) {
+      const p = byId(id);
+      if (p) Object.assign(p, st);
+    }
+    pinsEl.querySelectorAll(".dragging, .drop-target").forEach((x) => x.classList.remove("dragging", "drop-target"));
+  } else if (d.kind === "resize") {
+    const p = byId(d.id);
+    if (p) Object.assign(p, { w: d.w, h: d.h });
+  } else if (d.kind === "pan") {
+    S.view.x = d.vx;
+    S.view.y = d.vy;
+    applyView();
+  } else if (d.kind === "box") marquee.hidden = true;
+  rubber = null;
+  render();
+  return true;
+}
+
 document.addEventListener("keydown", (e) => {
-  if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
-  if (e.key === "Escape") {
+  if (typing(e.target) || !S.board) return;
+  if (document.querySelector(".shade") && e.key !== "Escape") return; // a dialog is open
+  const k = e.key;
+  const lower = k.length === 1 ? k.toLowerCase() : k;
+  if (k === " ") {
+    if (!e.repeat) {
+      spaceDown = true;
+      plane.classList.add("space-pan");
+    }
+    e.preventDefault();
+    return;
+  }
+  if (k === "Escape") {
+    if (cancelDrag()) return;
     closeMenu();
     closeDialog();
     if (S.connect) stopConnect();
     else if (boardsOpen) toggleBoards(false);
     else if (trayOpen) toggleTray(false);
     else select([]);
-  } else if ((e.key === "Delete" || e.key === "Backspace") && S.selected.size) {
+    return;
+  }
+  if (mod(e)) {
+    const act: Record<string, () => unknown> = {
+      z: () => (e.shiftKey ? redo() : undo()),
+      y: redo,
+      a: () => select(S.board!.pins.filter((p) => !p.inbox && !hidden(p)).map((p) => p.id)),
+      d: duplicate,
+      g: () => (S.selected.size ? newFolder() : undefined),
+      "0": fit,
+      "+": () => zoomAt(innerWidth / 2, innerHeight / 2, 1.2),
+      "=": () => zoomAt(innerWidth / 2, innerHeight / 2, 1.2),
+      "-": () => zoomAt(innerWidth / 2, innerHeight / 2, 1 / 1.2),
+    };
+    if (lower === "c" || lower === "x") {
+      // Let the browser copy text the user selected on a card.
+      if (String(getSelection() ?? "").trim() || !S.selected.size) return;
+      e.preventDefault();
+      copySelected().then((ok) => {
+        if (ok && lower === "x") removeSelected();
+      });
+      return;
+    }
+    const f = act[lower];
+    if (f) {
+      e.preventDefault();
+      f();
+    }
+    return;
+  }
+  if (e.altKey) return;
+  const arrows: Record<string, [number, number]> = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
+  if (arrows[k]) {
+    e.preventDefault();
+    const [dx, dy] = arrows[k];
+    if (S.selected.size) nudge(dx * (e.shiftKey ? 50 : 10), dy * (e.shiftKey ? 50 : 10));
+    else {
+      S.view.x -= dx * (e.shiftKey ? 300 : 80);
+      S.view.y -= dy * (e.shiftKey ? 300 : 80);
+      applyView();
+    }
+    return;
+  }
+  if ((k === "Delete" || k === "Backspace") && S.selected.size) {
     e.preventDefault();
     removeSelected();
-  } else if (e.key === "Delete" && S.edge) {
+  } else if ((k === "Delete" || k === "Backspace") && S.edge) {
+    e.preventDefault();
     const id = S.edge;
-    run(() => api.disconnect(S.board!.id, id));
-  } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
+    run(() => api.disconnect(S.board!.id, id)).then(() => (S.edge = null));
+  } else if (k === "Tab") {
     e.preventDefault();
-    undo();
-  } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a") {
-    e.preventDefault();
-    select(S.board!.pins.filter((p) => !p.inbox && !hidden(p)).map((p) => p.id));
-  } else if (e.key === "n" && !e.ctrlKey && !e.metaKey) {
+    cycle(e.shiftKey);
+  } else if (lower === "n") {
     addNote();
-  } else if (e.key === "Enter" && S.selected.size === 1) {
+  } else if (k === "Enter" && S.selected.size === 1) {
+    e.preventDefault();
     openPin([...S.selected][0]);
-  } else if (e.key === "0" && (e.ctrlKey || e.metaKey)) {
+  } else if (k === "F2" && S.selected.size === 1) {
     e.preventDefault();
+    editPin([...S.selected][0]);
+  } else if (k === "Home") {
     fit();
-  } else if ((e.key === "+" || e.key === "=") && (e.ctrlKey || e.metaKey)) {
-    e.preventDefault();
-    zoomAt(innerWidth / 2, innerHeight / 2, 1.2);
-  } else if (e.key === "-" && (e.ctrlKey || e.metaKey)) {
-    e.preventDefault();
-    zoomAt(innerWidth / 2, innerHeight / 2, 1 / 1.2);
+  } else if (lower === "f" && S.selected.size) {
+    fitTo([...S.selected].map(byId).filter((p): p is Pin => !!p && !hidden(p)));
+  } else if (k === "?") {
+    showKeys();
   }
+});
+
+document.addEventListener("keyup", (e) => {
+  if (e.key === " ") {
+    spaceDown = false;
+    plane.classList.remove("space-pan");
+  }
+});
+// Lost focus while Space was down (alt-tab): don't stay in pan mode.
+addEventListener("blur", () => {
+  spaceDown = false;
+  plane.classList.remove("space-pan");
+});
+// Middle click would paste the X11 primary selection (as a new pin) or start autoscroll.
+// Chromium may deliver that paste a moment later, so after a middle press pastes are ignored
+// until a paste key (Ctrl+V, Cmd+V, Shift+Insert) is pressed.
+let middlePressed = false;
+plane.addEventListener("mousedown", (e) => {
+  if (e.button === 1) {
+    middlePressed = true;
+    e.preventDefault();
+  }
+});
+document.addEventListener("keydown", (e) => {
+  if ((mod(e) && e.key.toLowerCase() === "v") || (e.shiftKey && e.key === "Insert")) middlePressed = false;
+}, true);
+plane.addEventListener("auxclick", (e) => {
+  if (e.button === 1) e.preventDefault();
 });
 
 document.addEventListener("paste", async (e) => {
   if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || !S.board) return;
+  if (middlePressed) return e.preventDefault(); // the X11 middle-click paste, not one the user asked for
   const files = [...(e.clipboardData?.files ?? [])].filter((f) => f.type.startsWith("image/"));
   if (files.length) {
     e.preventDefault();

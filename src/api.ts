@@ -1,7 +1,7 @@
 // Talks to the Rust side (src-tauri/src/lib.rs). Outside Tauri (a plain browser,
 // `npm run dev` for layout work) it uses an in-memory board instead.
 
-import type { Board, BoardSummary, Change, NewPin, PinPatch, Removed } from "./types";
+import type { Board, BoardSummary, Change, Edge, NewPin, Pin, PinPatch, Removed } from "./types";
 import { mock } from "./mock";
 
 export const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -27,6 +27,9 @@ export const api = {
   setParent: (board: string, id: string, folder: string | null) => call<Change>("set_parent", { board, id, folder }),
   removePins: (board: string, ids: string[]) => call<{ board: Board; removed: Removed }>("remove_pins", { board, ids }),
   restore: (board: string, removed: Removed) => call<Change>("restore", { board, removed }),
+  /** Undo / redo: put these exact pins and lines back, drop the listed ids. */
+  putBack: (board: string, pins: Pin[], dropPins: string[], edges: Edge[], dropEdges: string[]) =>
+    call<Change>("put_back", { board, pins, dropPins, edges, dropEdges }),
   connect: (board: string, from: string, to: string, label?: string) => call<Change>("connect", { board, from, to, label: label ?? null }),
   disconnect: (board: string, edge: string) => call<Change>("disconnect", { board, edge }),
   fold: (board: string, id: string, folded: boolean) => call<Change>("fold", { board, id, folded }),

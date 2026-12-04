@@ -22,17 +22,18 @@ export interface Field {
 let openDialog: HTMLElement | null = null;
 
 /** A small modal window; resolves with the field values, or null when cancelled. */
-export function dialog(title: string, fields: Field[], ok = "OK", extra?: string): Promise<Record<string, string> | null> {
+/** `opts.cancel: false` leaves out the Cancel button (info windows); `opts.wide` for tables. */
+export function dialog(title: string, fields: Field[], ok = "OK", extra?: string, opts: { cancel?: boolean; wide?: boolean } = {}): Promise<Record<string, string> | null> {
   closeDialog();
   return new Promise((resolve) => {
     const shade = h("div", { class: "shade" });
-    const win = h("div", { class: "window active pb-dialog", role: "dialog", "aria-label": title });
+    const win = h("div", { class: `window active pb-dialog${opts.wide ? " wide" : ""}`, role: "dialog", "aria-label": title });
     const id = (n: string) => `dlg-${n}`;
     win.innerHTML = `
       <div class="title-bar"><div class="title-bar-text">${esc(title)}</div>
         <div class="title-bar-controls"><button aria-label="Close" data-x></button></div></div>
       <div class="window-body has-space">
-        ${extra ? `<p class="dlg-extra">${extra}</p>` : ""}
+        ${extra ? `<div class="dlg-extra">${extra}</div>` : ""}
         ${fields
           .map((f) =>
             f.type === "textarea"
@@ -40,7 +41,7 @@ export function dialog(title: string, fields: Field[], ok = "OK", extra?: string
               : `<div class="field"><label for="${id(f.name)}">${esc(f.label)}</label><input id="${id(f.name)}" type="${f.type ?? "text"}" value="${esc(f.value)}" placeholder="${esc(f.placeholder)}" /></div>`,
           )
           .join("")}
-        <section class="dlg-buttons"><button class="default" data-ok>${esc(ok)}</button><button data-x>Cancel</button></section>
+        <section class="dlg-buttons"><button class="default" data-ok>${esc(ok)}</button>${opts.cancel === false ? "" : "<button data-x>Cancel</button>"}</section>
       </div>`;
     const done = (v: Record<string, string> | null) => {
       shade.remove();
@@ -82,6 +83,8 @@ export function confirmBox(title: string, text: string, ok = "OK"): Promise<bool
 
 export interface MenuItem {
   label?: string;
+  /** Keyboard shortcut shown on the right, e.g. "Ctrl+Z". */
+  hint?: string;
   icon?: string;
   run?: () => void;
   disabled?: boolean;
@@ -108,7 +111,7 @@ export function menu(x: number, y: number, items: MenuItem[]) {
     const li = h("li", { role: "menuitem" });
     if (it.html) li.innerHTML = `<div class="mi-custom">${it.html}</div>`;
     else {
-      li.innerHTML = `<button ${it.disabled ? "disabled" : ""}><span class="mi-icon">${it.icon ?? ""}</span><span class="mi-label">${esc(it.label)}</span></button>`;
+      li.innerHTML = `<button ${it.disabled ? "disabled" : ""}><span class="mi-icon">${it.icon ?? ""}</span><span class="mi-label">${esc(it.label)}</span>${it.hint ? `<span class="mi-hint">${esc(it.hint)}</span>` : ""}</button>`;
     }
     if (!it.html && it.run && !it.disabled) {
       li.querySelector("button")!.addEventListener("click", () => {
