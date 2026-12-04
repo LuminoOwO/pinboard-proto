@@ -60,6 +60,7 @@ app.innerHTML = `
   <button id="z-fit" title="Show everything" aria-label="Show everything">${icons.fit}</button>
 </div>
 <div id="hint-connect" class="hud hint" hidden>Click a pin, then the pin to tie it to. <button id="b-connect-done">Done</button></div>
+<div id="empty" class="hud" hidden><div><b>An empty board</b>Press <b style="display:inline;font-size:inherit">N</b> for a note, paste a link or picture, drop files here, or right-click the cork.</div></div>
 <div id="drop-hint" hidden><div>Drop to pin here</div></div>
 <input id="file-image" type="file" accept="image/*" multiple hidden />
 `;
@@ -283,6 +284,7 @@ function render() {
   }
   for (const id of [...S.selected]) if (!keep.has(id)) S.selected.delete(id);
   drawStrings();
+  $("empty").hidden = vis.length > 0;
   const inbox = b.pins.filter((p) => p.inbox);
   $("b-tray").hidden = inbox.length === 0;
   $("tray-count").textContent = String(inbox.length);
