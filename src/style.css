@@ -115,6 +115,8 @@ button { font: var(--font); }
 #pins > .pin { z-index: 1000; }
 
 #strings { position: absolute; left: 0; top: 0; width: 1px; height: 1px; overflow: visible; pointer-events: none; z-index: 999; }
+/* String labels: above every pin (pins use 1000 + n), below the edge tools. */
+#tags { position: absolute; left: 0; top: 0; width: 1px; height: 1px; overflow: visible; pointer-events: none; z-index: 100000; }
 #pins { z-index: auto; }
 [hidden] { display: none !important; }
 #strings path { fill: none; stroke-linecap: round; }
@@ -123,11 +125,11 @@ button { font: var(--font); }
 #strings .string.rubber { stroke-dasharray: 6 5; }
 #strings .shadow { stroke: rgba(0, 0, 0, 0.28); stroke-width: 2.6; transform: translate(2px, 4px); }
 #strings .hit { stroke: transparent; stroke-width: 16; pointer-events: stroke; cursor: pointer; }
-#strings .tag { pointer-events: all; cursor: pointer; }
-#strings .tag rect { fill: rgba(255, 255, 255, 0.9); stroke: rgba(0, 0, 0, 0.45); }
-#strings .tag text { font: 11px "Segoe UI", "Noto Sans", sans-serif; text-anchor: middle; fill: #1e395b; }
-:root[data-theme="dark"] #strings .tag rect { fill: rgba(30, 40, 52, 0.92); stroke: rgba(150, 190, 230, 0.5); }
-:root[data-theme="dark"] #strings .tag text { fill: #dbe8f5; }
+#tags .tag { pointer-events: all; cursor: pointer; }
+#tags .tag rect { fill: rgba(255, 255, 255, 0.9); stroke: rgba(0, 0, 0, 0.45); }
+#tags .tag text { font: 11px "Segoe UI", "Noto Sans", sans-serif; text-anchor: middle; fill: #1e395b; }
+:root[data-theme="dark"] #tags .tag rect { fill: rgba(30, 40, 52, 0.92); stroke: rgba(150, 190, 230, 0.5); }
+:root[data-theme="dark"] #tags .tag text { fill: #dbe8f5; }
 
 #marquee { position: fixed; border: 1px solid #3399ff; background: rgba(51, 153, 255, 0.15); pointer-events: none; z-index: 5; }
 

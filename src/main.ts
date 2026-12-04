@@ -36,7 +36,7 @@ const byId = (id: string) => S.board?.pins.find((p) => p.id === id);
 const app = document.getElementById("app")!;
 app.innerHTML = `
 <div id="plane" tabindex="0" aria-label="Board">
-  <div id="world"><svg id="strings" aria-hidden="true"></svg><div id="pins"></div></div>
+  <div id="world"><svg id="strings" aria-hidden="true"></svg><div id="pins"></div><svg id="tags" aria-hidden="true"></svg></div>
   <div id="marquee" hidden></div>
 </div>
 <div class="hud hud-tl">
@@ -69,6 +69,8 @@ const plane = document.getElementById("plane")!;
 const world = document.getElementById("world")!;
 const pinsEl = document.getElementById("pins")!;
 const svg = document.getElementById("strings") as unknown as SVGSVGElement;
+// String labels live in their own layer above the pins, so a card never hides them.
+const tagsSvg = document.getElementById("tags") as unknown as SVGSVGElement;
 const marquee = document.getElementById("marquee")!;
 const $ = (id: string) => document.getElementById(id)!;
 
@@ -324,7 +326,7 @@ function drawStrings() {
     g.edges.push(e);
     groups.set(key, g);
   }
-  let out = "";
+  let out = "", tags = "";
   for (const g of groups.values()) {
     const { d, mid } = stringPath(g.a, g.b);
     const sel = g.edges.some((e) => e.id === S.edge);
@@ -334,11 +336,12 @@ function drawStrings() {
     const text = labels.length ? labels.join(", ") : g.edges.length > 1 ? `×${g.edges.length}` : "";
     if (text) {
       const w = Math.min(220, text.length * 7 + 18);
-      out += `<g class="tag" data-edges="${ids}" transform="translate(${mid.x - w / 2},${mid.y - 11})"><rect width="${w}" height="22" rx="11"/><text x="${w / 2}" y="15">${esc(text)}</text></g>`;
+      tags += `<g class="tag" data-edges="${ids}" transform="translate(${mid.x - w / 2},${mid.y - 11})"><rect width="${w}" height="22" rx="11"/><text x="${w / 2}" y="15">${esc(text)}</text></g>`;
     }
   }
   if (rubber) out += `<path class="string rubber" d="${stringPath({ x: rubber.x1, y: rubber.y1 }, { x: rubber.x2, y: rubber.y2 }).d}"/>`;
   svg.innerHTML = out;
+  tagsSvg.innerHTML = tags;
   edgeTools();
 }
 

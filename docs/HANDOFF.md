@@ -144,6 +144,12 @@ Tested:
   `parent` correctly.
 - CI: all release jobs green (Linux x86 + ARM Chromium, Windows, Android) on `build-check/first`.
 - The user installed the x86 `.deb` on Mint and it runs (dark theme, empty default board).
+- 2026-12-04, on the shared Claude laptop container (Intel Iris Xe, Xvfb, no GPU in the
+  container, so Chromium draws in software): `scripts/build-linux.sh none` builds the Chromium
+  app (9 min with a reused `.tools`). The app loads a CLI-made board (folder with a checklist
+  note, labelled string), a `pin add` while it runs appears within ~2 s, and a 300-pin board
+  with 60 labelled strings renders and fits correctly (switched to it through the Boards panel).
+  String labels stay above cards (headless Chrome with the mock: light/dark, 1280 px and 390 px).
 
 Not tested yet (good first jobs on the new PC):
 - The Chromium build on a real GPU (their 3080 Ti, X11): smoothness, `chrome-sandbox` /
@@ -159,8 +165,7 @@ Not tested yet (good first jobs on the new PC):
 1. User-reported fix not yet in their installed build: the 7.css focus pulse made the Boards
    button flicker forever. Fixed in `ded9a65` (only a dialog's default button pulses now);
    they need a new build.
-2. String labels sit in the SVG layer under the cards, so a label near a card can be hidden.
-   Put labels in their own layer above the pins.
+2. ~~String labels hidden under cards~~: fixed, labels are in their own `#tags` SVG above the pins.
 3. Link pins don't fetch a page title / favicon / preview image yet (could be done in Rust
    with reqwest when a link is added; keep it optional).
 4. Only removals can be undone (Ctrl+Z). Moves and edits can't.
@@ -174,6 +179,8 @@ Not tested yet (good first jobs on the new PC):
    needed for that.
 9. No AppImage/Flatpak (vrc-friend-map has scripts for both if wanted).
 10. A real app name, then bump to 0.2.0 and tag a release.
+11. The Boards panel's list is only about two rows tall; with two boards it already scrolls.
+12. Smoothness with many pins is still untested on a GPU (the 300-pin check above ran in software).
 
 ## 10. Setting up the new PC (admin rights)
 
