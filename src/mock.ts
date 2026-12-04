@@ -166,10 +166,15 @@ export async function mock(cmd: string, a: Record<string, any>): Promise<unknown
     case "connect": {
       const b = board(a.board);
       if (a.from === a.to) throw "a pin can't connect to itself";
-      if (!b.edges.some((e) => (e.from === a.from && e.to === a.to) || (e.from === a.to && e.to === a.from))) {
+      const old = b.edges.find((e) => (e.from === a.from && e.to === a.to) || (e.from === a.to && e.to === a.from));
+      if (!old) {
         const e: Edge = { id: `e${b.next++}`, from: a.from, to: a.to };
         if (a.label) e.label = a.label;
         b.edges.push(e);
+      } else if (a.label !== null && a.label !== undefined) {
+        // Same as pinboard-core: a label replaces the old one, an empty one removes it.
+        if (String(a.label).trim()) old.label = String(a.label).trim();
+        else delete old.label;
       }
       return save(b);
     }

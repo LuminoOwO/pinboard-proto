@@ -181,9 +181,9 @@ Not tested yet (good first jobs on the new PC):
    `merge` keys in main.ts); a new note and its first text too. History is per board, in memory, 100 steps.
    Changes from the CLI/Claude are not on the app's undo list.
 5. Notes/cards can't be resized (width is fixed per kind; only folder windows have a grip).
-6. Dragging a pin out of the From Claude tray uses HTML5 drag-and-drop, which Tauri disables
-   on Windows when `dragDropEnabled` is on. The Place / Place all buttons always work.
-   Could be redone with pointer events.
+6. ~~Dragging a pin out of the From Claude tray~~: never worked (nothing read the HTML5 drag data, and HTML5
+   drag doesn't work with touch or on Windows with Tauri's file drop). Redone with pointer events: a ghost
+   follows the finger/mouse, the pin lands where it's dropped (inside a folder if dropped on one), one undo step.
 7. Android has no `pin`/MCP. Ideas: an Android share target ("share to Pinboard"), or syncing
    the data folder.
 8. Claude on claude.ai can't reach a local stdio server; a remote MCP (HTTP) mode would be
@@ -193,6 +193,9 @@ Not tested yet (good first jobs on the new PC):
 11. ~~Boards panel list cramped; boards you weren't on showed bright blue (7.css styles any `aria-selected`,
     even "false"); unreadable in dark once that was fixed~~: fixed (listbox shape, own colours, both themes).
 12. Smoothness with many pins is still untested on a GPU (the 300-pin check above ran in software).
+14. ~~The selected string's Label / Cut buttons did nothing~~ (the board's pointerdown treated the click as
+    empty cork and removed the bar): buttons on the board are now left to handle their own clicks.
+15. ~~A string label couldn't be removed~~: `connect` with an empty label now clears it (`None` still keeps it).
 13. ~~All dialogs were invisible~~ (7.css hides `.window[role=dialog]` unless it's the URL `:target`, and
     its selector beat `.pb-dialog`): fixed. Link, File, Folder, Edit, Rename, Delete… dialogs show again.
     If the user's installed 0.1.0 build has no dialogs, that's why.

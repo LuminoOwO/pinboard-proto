@@ -260,6 +260,10 @@ button { font: var(--font); }
 .tray-hint { margin: 2px 2px 8px; opacity: 0.8; }
 .tray-list .tl-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tray-list button { min-width: 0; padding: 0 8px; }
+.tray-list li { touch-action: none; cursor: grab; }
+.tray-ghost { position: fixed; z-index: 100002; transform: translate(-50%, -50%) rotate(-2deg); max-width: 220px; padding: 6px 10px; pointer-events: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font: 12px "Segoe UI", "Noto Sans", sans-serif; color: #1e395b; background: #fffbe0; border: 1px solid rgba(0, 0, 0, 0.25); border-radius: 2px; box-shadow: 2px 4px 10px rgba(0, 0, 0, 0.35); opacity: 0.92; }
+:root[data-theme="dark"] .tray-ghost { color: #e6edf5; background: #2b3440; border-color: #000; }
 .mi-icon { width: 16px; height: 16px; flex: none; display: inline-flex; }
 .mi-icon svg { width: 16px; height: 16px; }
 

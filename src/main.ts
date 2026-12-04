@@ -845,7 +845,8 @@ let lastCork = { t: 0, x: 0, y: 0 };
 let spaceDown = false;
 
 function interactive(t: EventTarget | null) {
-  return t instanceof Element && !!t.closest("input, textarea, a, select, label, [contenteditable], .title-bar-controls button, [data-unfold]");
+  // Buttons on the board (Unfold, the string's Label / Cut bar, a folder's fold button) handle their own clicks.
+  return t instanceof Element && !!t.closest("input, textarea, a, select, label, button, [contenteditable]");
 }
 
 plane.addEventListener("pointerdown", (e) => {
@@ -1570,7 +1571,7 @@ function renderTray() {
       <div class="title-bar-controls"><button aria-label="Close" data-x></button></div></div>
     <div class="window-body">
       <p class="tray-hint">Claude pinned these. Drag one onto the board, or place them all.</p>
-      <ul class="tray-list">${pins.map((p) => `<li draggable="true" data-id="${p.id}">
+      <ul class="tray-list">${pins.map((p) => `<li data-id="${p.id}" title="Drag onto the board">
         <span class="mi-icon">${icons[p.kind === "folder" ? "dir" : p.kind] ?? ""}</span>
         <span class="tl-label">${esc(label(p))}</span>
         <button data-place="${p.id}">Place</button><button data-drop="${p.id}" aria-label="Discard" title="Discard">✕</button></li>`).join("")}</ul>
@@ -1582,8 +1583,47 @@ function renderTray() {
   trayWin.querySelectorAll<HTMLElement>("[data-place]").forEach((b) => b.addEventListener("click", () => placeAt([b.dataset.place!], centre())));
   trayWin.querySelectorAll<HTMLElement>("[data-drop]").forEach((b) => b.addEventListener("click", () => run(() => api.removePins(S.board!.id, [b.dataset.drop!]))));
   trayWin.querySelector("[data-all]")!.addEventListener("click", () => placeAt(pins.map((p) => p.id), centre()));
-  trayWin.querySelectorAll<HTMLElement>("li[draggable]").forEach((li) =>
-    li.addEventListener("dragstart", (e) => e.dataTransfer?.setData("application/x-pin", li.dataset.id!)),
+  // Drag a pin out onto the board with pointer events: HTML5 drag-and-drop doesn't work with touch,
+  // and Tauri turns it off on Windows when it handles file drops itself.
+  trayWin.querySelectorAll<HTMLElement>(".tray-list li").forEach((li) =>
+    li.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0 || (e.target as Element).closest("button")) return;
+      e.preventDefault();
+      const id = li.dataset.id!, b = S.board!.id, sx = e.clientX, sy = e.clientY;
+      let ghost: HTMLElement | null = null;
+      try {
+        li.setPointerCapture(e.pointerId);
+      } catch {} // the drag still works without capture as long as the pointer stays over the page
+      const move = (ev: PointerEvent) => {
+        if (!ghost && Math.hypot(ev.clientX - sx, ev.clientY - sy) < 6) return;
+        if (!ghost) {
+          ghost = h("div", { class: "tray-ghost" }, esc(label(byId(id))));
+          document.body.append(ghost);
+        }
+        ghost.style.left = `${ev.clientX}px`;
+        ghost.style.top = `${ev.clientY}px`;
+        highlightDrop(ev.clientX, ev.clientY, id);
+      };
+      const up = (ev: PointerEvent) => {
+        li.removeEventListener("pointermove", move);
+        li.removeEventListener("pointerup", up);
+        li.removeEventListener("pointercancel", up);
+        pinsEl.querySelectorAll(".drop-target").forEach((x) => x.classList.remove("drop-target"));
+        if (!ghost) return;
+        ghost.remove();
+        const over = document.elementFromPoint(ev.clientX, ev.clientY);
+        if (ev.type === "pointercancel" || !over || !plane.contains(over)) return;
+        const at = toWorld(ev.clientX, ev.clientY);
+        const f = dropFolder(ev.clientX, ev.clientY, id);
+        grouped(async () => {
+          await placeAt([id], at);
+          if (f) await run(() => api.setParent(b, id, f.id));
+        });
+      };
+      li.addEventListener("pointermove", move);
+      li.addEventListener("pointerup", up);
+      li.addEventListener("pointercancel", up);
+    }),
   );
 }
 plane.addEventListener("drop", (e) => {

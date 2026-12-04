@@ -494,6 +494,27 @@ mod tests {
     }
 
     #[test]
+    fn a_line_label_can_be_changed_and_removed() {
+        let (_d, s) = store();
+        let id = s.resolve(None).unwrap();
+        let (b, _) = s
+            .update(&id, |b| {
+                b.add_pin(note("a"))?;
+                b.add_pin(note("b"))?;
+                b.connect("p1", "p2", Some("first".into()))?;
+                b.connect("p1", "p2", None)?; // no label given: kept
+                assert_eq!(b.edges[0].label.as_deref(), Some("first"));
+                b.connect("p2", "p1", Some("second".into()))?;
+                assert_eq!(b.edges[0].label.as_deref(), Some("second"));
+                b.connect("p1", "p2", Some("  ".into()))?; // empty: removed
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(b.edges.len(), 1);
+        assert_eq!(b.edges[0].label, None);
+    }
+
+    #[test]
     fn lines_connect_once_and_go_with_their_pins() {
         let (_d, s) = store();
         let id = s.resolve(None).unwrap();

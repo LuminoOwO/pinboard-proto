@@ -682,15 +682,18 @@ impl Board {
     }
 
     /// Draws a line between two pins (no duplicates; returns the existing one).
+    /// On an existing line, a label replaces the old one and an empty label removes it;
+    /// `None` leaves it as it is.
     pub fn connect(&mut self, a: &str, b: &str, label: Option<String>) -> Result<Edge> {
         let a = self.find_id(a)?;
         let b = self.find_id(b)?;
         if a == b {
             return err("a pin can't connect to itself");
         }
+        let given = label.is_some();
         let label = label.and_then(opt);
         if let Some(e) = self.edges.iter_mut().find(|e| (e.from == a && e.to == b) || (e.from == b && e.to == a)) {
-            if label.is_some() {
+            if given {
                 e.label = label;
             }
             return Ok(e.clone());
