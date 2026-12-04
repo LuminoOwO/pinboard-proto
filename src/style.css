@@ -236,10 +236,18 @@ button { font: var(--font); }
 #tray { right: 14px; }
 .pb-panel .window-body { max-height: min(60vh, 520px); overflow: auto; padding: 6px; }
 .board-list, .tray-list { list-style: none; margin: 0; padding: 0; }
+/* 7.css listboxes always show a scrollbar and hug their content: give the board list a
+   listbox shape (about four rows) and scroll only when it is really full. */
+.board-list { min-height: 116px; max-height: 40vh; overflow-y: auto; }
+/* 7.css paints every option that has aria-selected (even "false") bright blue with white text,
+   with a selector that beats the rules below: reset it at the same strength. */
+.board-list[role="listbox"] li[role="option"][aria-selected] { background: none; color: inherit; }
+.board-list[role="listbox"] li[role="option"]:hover { background: var(--w7-li-bg-hl); border-color: var(--w7-li-bd-hl); }
+.board-list[role="listbox"] li[role="option"][aria-selected="true"] { background: linear-gradient(#dcebfc, #c1dcfc); border-color: #7da2ce; color: #1e395b; }
+:root[data-theme="dark"] .board-list[role="listbox"] { background-color: #1d2228; color: #e6edf5; border-color: #12161b #2c333b #333b44 #2c333b; }
+:root[data-theme="dark"] .board-list[role="listbox"] li[role="option"][aria-selected="true"] { background: linear-gradient(#2f5680, #24456a); border-color: #5b8fc9; color: #fff; }
 .board-list li, .tray-list li { display: flex; align-items: center; gap: 8px; padding: 5px 6px; border: 1px solid transparent; border-radius: 3px; cursor: default; }
 .board-list li:hover, .tray-list li:hover { background: var(--w7-li-bg-hl); border-color: var(--w7-li-bd-hl); }
-.board-list li[aria-selected="true"] { background: linear-gradient(#dcebfc, #c1dcfc); border-color: #7da2ce; }
-:root[data-theme="dark"] .board-list li[aria-selected="true"] { background: linear-gradient(#2f5680, #24456a); border-color: #5b8fc9; }
 .bl-icon svg { width: 20px; height: 20px; display: block; }
 .bl-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
 .bl-name small { opacity: 0.6; }

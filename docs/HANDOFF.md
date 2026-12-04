@@ -179,7 +179,8 @@ Not tested yet (good first jobs on the new PC):
    needed for that.
 9. No AppImage/Flatpak (vrc-friend-map has scripts for both if wanted).
 10. A real app name, then bump to 0.2.0 and tag a release.
-11. The Boards panel's list is only about two rows tall; with two boards it already scrolls.
+11. ~~Boards panel list cramped; boards you weren't on showed bright blue (7.css styles any `aria-selected`,
+    even "false"); unreadable in dark once that was fixed~~: fixed (listbox shape, own colours, both themes).
 12. Smoothness with many pins is still untested on a GPU (the 300-pin check above ran in software).
 
 ## 10. Setting up the new PC (admin rights)
