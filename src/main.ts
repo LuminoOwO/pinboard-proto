@@ -4,6 +4,7 @@ import { api, assetUrlNow, init, inTauri, onBoardChanged, onFileDrop } from "./a
 import type { Board, BoardSummary, Edge, Kind, Pin } from "./types";
 import { COLORS, FOLDED_H, FOLDED_W, FOLDER_H } from "./types";
 import { icons } from "./icons";
+import { applyCork, CORK_TILE } from "./cork";
 import { closeDialog, closeMenu, confirmBox, dialog, esc, h, menu, toast } from "./ui";
 
 // ---------- theme ----------
@@ -86,9 +87,9 @@ function applyView() {
   const { x, y, z } = S.view;
   world.style.transform = `translate(${x}px, ${y}px) scale(${z})`;
   // The cork moves and scales with the board.
-  const tile = 220 * z;
-  plane.style.backgroundSize = `${tile}px ${tile}px, ${tile * 0.53}px ${tile * 0.53}px, ${tile * 0.31}px ${tile * 0.31}px, auto`;
-  plane.style.backgroundPosition = `${x}px ${y}px, ${x}px ${y}px, ${x}px ${y}px, 0 0`;
+  const tile = CORK_TILE * z;
+  plane.style.backgroundSize = `${tile}px ${tile}px, auto`;
+  plane.style.backgroundPosition = `${x}px ${y}px, 0 0`;
   $("z-level").textContent = `${Math.round(z * 100)}%`;
   if (S.board) {
     try {
@@ -1641,9 +1642,11 @@ function setThemeIcon() {
   $("b-theme").setAttribute("aria-label", dark ? "Light theme" : "Dark theme");
 }
 setThemeIcon();
+applyCork();
 $("b-theme").addEventListener("click", () => {
   const t: Theme = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
   document.documentElement.dataset.theme = t;
+  applyCork();
   try {
     localStorage.setItem("pb.theme", t);
   } catch {}

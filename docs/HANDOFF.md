@@ -39,7 +39,7 @@ told plainly what was and wasn't tested.
   commit, lockfile, CEF download workaround) was copied from vrc-friend-map; keep
   the two in step when the pin moves.
 - **No WebGL / canvas.** The board is plain DOM + one SVG layer for strings, moved
-  with a CSS transform. Fast enough and easy to style with 7.css.
+  with a CSS transform. (Only the cork texture is painted once into a canvas and used as a background image.) Fast enough and easy to style with 7.css.
 - **Frontend without a framework** (TypeScript + Vite + 7.css). Keep it that way
   unless it really gets in the way.
 - **Plain files as storage**, shared by the app, the `pin` CLI and the MCP server,
@@ -196,6 +196,12 @@ Not tested yet (good first jobs on the new PC):
 14. ~~The selected string's Label / Cut buttons did nothing~~ (the board's pointerdown treated the click as
     empty cork and removed the bar): buttons on the board are now left to handle their own clicks.
 15. ~~A string label couldn't be removed~~: `connect` with an empty label now clears it (`None` still keeps it).
+16. ~~Endless read loop / flickering close buttons~~: notify 8 reports file *opens* too, so listing boards
+    made the watcher report "boards changed", which listed them again, forever. The Boards panel kept being
+    rebuilt (its X restarted its hover fade over and over) and the app used 7–26 % CPU instead of 2–3 %.
+    watch.rs now ignores `EventKind::Access`.
+17. The cork is a painted tile now (src/cork.ts: seeded granules on a 512 px seamless tile, light + dark,
+    ~160 ms once per theme), replacing the CSS dot gradients that looked like a grid.
 13. ~~All dialogs were invisible~~ (7.css hides `.window[role=dialog]` unless it's the URL `:target`, and
     its selector beat `.pb-dialog`): fixed. Link, File, Folder, Edit, Rename, Delete… dialogs show again.
     If the user's installed 0.1.0 build has no dialogs, that's why.

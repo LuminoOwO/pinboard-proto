@@ -37,6 +37,10 @@ pub fn start(app: AppHandle, root: PathBuf) {
         let mut list_changed = false;
         loop {
             match rx.recv_timeout(Duration::from_millis(60)) {
+                // Reads show up too (notify reports opens/closes): only real changes count, or listing
+                // the boards would report "changed", list them again, and loop forever (the Boards
+                // panel kept being rebuilt, restarting its close button's hover fade).
+                Ok(Ok(ev)) if matches!(ev.kind, notify::EventKind::Access(_)) => {}
                 Ok(Ok(ev)) => {
                     for p in &ev.paths {
                         if let Some(id) = board_of(&root, p) {
