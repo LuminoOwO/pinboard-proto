@@ -180,7 +180,7 @@ fn pin_json(b: &Board, p: &Pin) -> Value {
     if b.ai_rule(&p.id) == AiRule::ReadOnly {
         m.insert("read_only".into(), json!(true));
     }
-    if p.inbox {
+    if b.in_tray(&p.id) {
         m.insert("in_tray".into(), json!(true));
     } else {
         m.insert("x".into(), json!(p.x));
@@ -347,6 +347,8 @@ pub fn call_as(store: &Store, name: &str, a: &Value, local_files: bool) -> Resul
             let mut v = pin_json(&b, &p);
             v["note"] = json!(if p.inbox {
                 "Waiting in the board's 'From Claude' tray for the user to place."
+            } else if b.in_tray(&p.id) {
+                "Inside a folder that waits in the 'From Claude' tray; it comes along when the user places the folder."
             } else {
                 "Placed on the board."
             });
@@ -454,6 +456,27 @@ pub fn call_as(store: &Store, name: &str, a: &Value, local_files: bool) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pins_into_a_folder_in_the_tray_wait_with_it() {
+        let d = tempfile::tempdir().unwrap();
+        let st = shared_store(&d);
+        // What Claude did on claude.ai: a folder (goes to the tray), then notes into it.
+        let f = call(&st, "pin", &json!({"kind": "folder", "title": "Sample ideas"})).unwrap();
+        assert_eq!(f["in_tray"], json!(true));
+        let fid = f["id"].as_str().unwrap().to_string();
+        let n = call(&st, "pin", &json!({"kind": "note", "text": "inside", "folder": fid})).unwrap();
+        assert_eq!(n["in_tray"], json!(true), "the note waits with its folder: {n}");
+        assert!(n["note"].as_str().unwrap().contains("comes along"), "{n}");
+        let id = st.resolve(None).unwrap();
+        let mut b = st.load(&id).unwrap();
+        let nid = n["id"].as_str().unwrap().to_string();
+        // The user places the folder: the note comes along, inside it.
+        b.move_pin(&fid, 1000.0, 800.0).unwrap();
+        let (fp, np) = (b.pin(&fid).unwrap().clone(), b.pin(&nid).unwrap().clone());
+        assert!(!b.in_tray(&nid));
+        assert!(np.x >= fp.x && np.y >= fp.y && np.x < fp.x + fp.w && np.y < fp.y + fp.h.unwrap(), "inside the placed folder: {np:?} in {fp:?}");
+    }
 
     #[test]
     fn on_a_server_nothing_is_read_from_the_disk() {

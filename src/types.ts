@@ -71,6 +71,8 @@ export interface NewPin {
   y?: number;
   w?: number;
   h?: number;
+  /** Into the From Claude tray (only without a folder and a spot), as pins from AI assistants arrive. */
+  inbox?: boolean;
 }
 
 export interface PinPatch {

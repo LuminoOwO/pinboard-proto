@@ -141,13 +141,24 @@ function fitTo(vis: Pin[]) {
 }
 
 // ---------- geometry ----------
+/** Not drawn on the board: inside a folded folder, or inside a folder still waiting in the
+ * From Claude tray (its pins wait with it and come along when it's placed). */
 function hidden(p: Pin): boolean {
   let f = p.parent;
   for (let i = 0; f && i < 64; i++) {
     const fp = byId(f);
     if (!fp) return false;
-    if (fp.folded) return true;
+    if (fp.folded || fp.inbox) return true;
     f = fp.parent;
+  }
+  return false;
+}
+
+/** Waiting in the From Claude tray, itself or inside a folder that is. */
+function inTray(p: Pin): boolean {
+  for (let q: Pin | undefined = p, i = 0; q && i < 64; i++) {
+    if (q.inbox) return true;
+    q = q.parent ? byId(q.parent) : undefined;
   }
   return false;
 }
@@ -164,7 +175,7 @@ function rect(p: Pin) {
 /** Where a pin's pushpin is (string ends there). Pins in a folded folder use the folder's. */
 function anchor(id: string): { x: number; y: number; id: string } | null {
   let p = byId(id);
-  if (!p || p.inbox) return null;
+  if (!p || inTray(p)) return null;
   for (let i = 0; i < 64 && hidden(p); i++) {
     const f = byId(p.parent!);
     if (!f) break;
@@ -1908,7 +1919,7 @@ function renderTray() {
       <p class="tray-hint">Claude pinned these. Drag one onto the board, or place them all.</p>
       <ul class="tray-list">${pins.map((p) => `<li data-id="${p.id}" title="Drag onto the board">
         <span class="mi-icon">${icons[p.kind === "folder" ? "dir" : p.kind] ?? ""}</span>
-        <span class="tl-label">${esc(label(p))}</span>
+        <span class="tl-label">${esc(label(p))}${p.kind === "folder" && descendants(p.id).length ? ` <small>(${descendants(p.id).length} pin${descendants(p.id).length === 1 ? "" : "s"} inside)</small>` : ""}</span>
         <button data-place="${p.id}">Place</button><button data-drop="${p.id}" aria-label="Discard" title="Discard">✕</button></li>`).join("")}</ul>
       <section class="dlg-buttons"><button data-all>Place all</button></section>
     </div>`;
@@ -1916,7 +1927,10 @@ function renderTray() {
   const placeAt = (ids: string[], at: { x: number; y: number }) =>
     run(() => api.movePins(S.board!.id, ids.map((id, i) => ({ id, x: at.x - 110 + (i % 4) * 250, y: at.y - 60 + Math.floor(i / 4) * 190 }))));
   trayWin.querySelectorAll<HTMLElement>("[data-place]").forEach((b) => b.addEventListener("click", () => placeAt([b.dataset.place!], centre())));
-  trayWin.querySelectorAll<HTMLElement>("[data-drop]").forEach((b) => b.addEventListener("click", () => run(() => api.removePins(S.board!.id, [b.dataset.drop!]))));
+  // Discarding a waiting folder discards what waits inside it too (one undo step).
+  trayWin.querySelectorAll<HTMLElement>("[data-drop]").forEach((b) =>
+    b.addEventListener("click", () => run(() => api.removePins(S.board!.id, [b.dataset.drop!, ...descendants(b.dataset.drop!).map((d) => d.id)]))),
+  );
   trayWin.querySelector("[data-all]")!.addEventListener("click", () => placeAt(pins.map((p) => p.id), centre()));
   // Drag a pin out onto the board with pointer events: HTML5 drag-and-drop doesn't work with touch,
   // and Tauri turns it off on Windows when it handles file drops itself.

@@ -73,7 +73,14 @@ function addPin(b: Board, n: NewPin): Pin {
   const t = now();
   const id = `p${b.next++}`;
   const w = n.w ?? ({ note: 220, link: 260, image: 260, file: 240, dir: 240, folder: 480 } as const)[n.kind];
-  const pin: Pin = { id, kind: n.kind, x: Math.round(n.x ?? 100), y: Math.round(n.y ?? 100), w, created: t, updated: t, title: n.title, text: n.text, url: n.url, path: n.path, asset: n.asset, color: n.color, parent: n.parent };
+  // Like pinboard-core: the tray only for pins without a folder or a spot (they sit at 0,0 there);
+  // without a spot, a pin in a folder goes inside the folder.
+  const inbox = !!n.inbox && !n.parent && n.x == null;
+  const f = n.parent ? b.pins.find((x) => x.id === n.parent) : undefined;
+  const x = n.x ?? (inbox ? 0 : f ? f.x + 20 + 30 * kids(b, f.id).length : 100);
+  const y = n.y ?? (inbox ? 0 : f ? f.y + 40 : 100);
+  const pin: Pin = { id, kind: n.kind, x: Math.round(x), y: Math.round(y), w, created: t, updated: t, title: n.title, text: n.text, url: n.url, path: n.path, asset: n.asset, color: n.color, parent: n.parent };
+  if (inbox) pin.inbox = true;
   if (n.kind === "folder") pin.h = n.h ?? FOLDER_H;
   b.pins.push(pin);
   return pin;

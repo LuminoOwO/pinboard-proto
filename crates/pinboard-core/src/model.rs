@@ -500,6 +500,20 @@ impl Board {
         (sx, y)
     }
 
+    /// Whether a pin waits in the From Claude tray: itself, or inside a folder that does (it then
+    /// comes along when the folder is placed).
+    pub fn in_tray(&self, id: &str) -> bool {
+        let mut cur = self.pin(id);
+        for _ in 0..64 {
+            match cur {
+                Some(p) if p.inbox => return true,
+                Some(p) => cur = p.parent.as_deref().and_then(|f| self.pin(f)),
+                None => return false,
+            }
+        }
+        false
+    }
+
     /// Adds a pin and returns it. Without x/y it goes to a free spot (inside its folder if it has one).
     pub fn add_pin(&mut self, new: NewPin) -> Result<Pin> {
         let kind = new.kind.ok_or_else(|| Error("a new pin needs a kind".into()))?;
