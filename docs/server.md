@@ -97,7 +97,9 @@ Keep the port private and put HTTPS in front. Two easy ways:
 
 - **Cloudflare Tunnel** (needs a domain on Cloudflare): in Zero Trust → Networks → Tunnels, pick or
   create a tunnel running on the server, add a *Public hostname* such as `pinboard.example.com`
-  with the service `HTTP` → `localhost:8787` (or the port you published).
+  with the service `HTTP` → `127.0.0.1:8787` (or the port you published). Use `127.0.0.1`, not
+  `localhost`: cloudflared may try IPv6 (`::1`) first, which rootless Podman doesn't forward (502).
+  No slash at the end; Cloudflare refuses it.
 - **Tailscale** (no domain): `tailscale serve --bg 8787` makes it reachable at
   `https://<server>.<tailnet>.ts.net` for your own devices; `tailscale funnel` makes it public.
 
