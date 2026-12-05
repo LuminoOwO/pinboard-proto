@@ -58,6 +58,9 @@ JSON. The app redraws by itself when `pin` changes something.
 
 ## Claude
 
+**Step-by-step guide: [docs/connect-ai.md](docs/connect-ai.md)** (Claude Code, Claude Desktop,
+other AI apps, what the AI can see, things to try, troubleshooting).
+
 `pinboard-mcp` is an MCP server (stdio). It lets Claude (or any other MCP client)
 list and read boards, search pins, pin, unpin, move, connect, make folders and fold them.
 
@@ -75,7 +78,7 @@ The MCP server can't change these settings. Boards Claude creates itself start o
 **Claude Code**
 
 ```sh
-claude mcp add pinboard -- pinboard-mcp
+claude mcp add --scope user pinboard -- pinboard-mcp
 ```
 
 **Claude Desktop** (`claude_desktop_config.json`):

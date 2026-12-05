@@ -13,6 +13,32 @@ use std::io::{BufRead, Write};
 const VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
 fn main() {
+    // A person typing `pinboard-mcp --help` gets an answer instead of a silent, waiting server.
+    if let Some(a) = std::env::args().nth(1) {
+        match a.as_str() {
+            "-h" | "--help" => {
+                let folder = pinboard_core::Store::default_root().map(|p| p.display().to_string()).unwrap_or_else(|e| e.to_string());
+                println!(
+                    "pinboard-mcp {}: the Pinboard MCP server for AI assistants (Claude Code, Claude Desktop, ...).\n\n\
+                     AI apps start it themselves and talk to it over stdin/stdout; you don't run it by hand.\n\
+                     Claude Code:  claude mcp add --scope user pinboard -- pinboard-mcp\n\
+                     Board folder: {folder}\n\
+                     Only boards shared with AI in Pinboard (AI button next to the board name) are visible.\n\
+                     More: docs/connect-ai.md in the Pinboard repository.",
+                    env!("CARGO_PKG_VERSION")
+                );
+                return;
+            }
+            "-V" | "--version" => {
+                println!("pinboard-mcp {}", env!("CARGO_PKG_VERSION"));
+                return;
+            }
+            other => {
+                eprintln!("pinboard-mcp: unknown option '{other}' (try --help)");
+                std::process::exit(2);
+            }
+        }
+    }
     let store = match pinboard_core::Store::open_default() {
         Ok(s) => s,
         Err(e) => {
