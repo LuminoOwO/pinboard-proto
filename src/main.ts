@@ -94,9 +94,26 @@ const toWorld = (sx: number, sy: number) => {
 };
 const centre = () => toWorld(innerWidth / 2, innerHeight / 2);
 
+// The board is one layer marked will-change: transform, so panning and zooming stay smooth. Chromium
+// then keeps the pixels it drew at the old zoom for layers inside it (e.g. the glass folder windows
+// and the pins over them), which stay blurry after zooming in. Once zooming stops, drop the hint for
+// a frame: everything is drawn again, sharp, at the new zoom.
+let rasterZoom = 1;
+let resharpen = 0;
+function sharpenSoon(z: number) {
+  if (z === rasterZoom) return;
+  clearTimeout(resharpen);
+  resharpen = window.setTimeout(() => {
+    rasterZoom = S.view.z;
+    world.style.willChange = "auto";
+    requestAnimationFrame(() => requestAnimationFrame(() => (world.style.willChange = "")));
+  }, 250);
+}
+
 function applyView() {
   const { x, y, z } = S.view;
   world.style.transform = `translate(${x}px, ${y}px) scale(${z})`;
+  sharpenSoon(z);
   // The cork moves and scales with the board.
   const tile = CORK_TILE * z;
   plane.style.backgroundSize = `${tile}px ${tile}px, auto`;
