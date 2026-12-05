@@ -67,7 +67,7 @@ app.innerHTML = `
   <button id="z-in" title="Zoom in" aria-label="Zoom in">+</button>
   <button id="z-fit" title="Show everything" aria-label="Show everything">${icons.fit}</button>
 </div>
-<div id="hint-connect" class="hud hint" hidden>Click a pin, then the pin to tie it to. <button id="b-connect-done">Done</button></div>
+<div id="hint-connect" class="hud hint" hidden>Click a pin, then the pin to tie it to (two pins that are already tied: cuts the string). <button id="b-connect-done">Done</button></div>
 <div id="empty" class="hud" hidden><div><b>An empty board</b>Press <b style="display:inline;font-size:inherit">N</b> for a note, paste a link or picture, drop files here, or right-click the cork.</div></div>
 <div id="drop-hint" hidden><div>Drop to pin here</div></div>
 <input id="file-image" type="file" accept="image/*" multiple hidden />
@@ -823,6 +823,10 @@ function pinMenu(id: string, x: number, y: number) {
     p.kind !== "folder" ? { label: S.selected.size > 1 ? "Duplicate pins" : "Duplicate", hint: "Ctrl+D", run: duplicate } : null,
     { label: "Copy as text", hint: "Ctrl+C", run: copySelected },
     { label: "String to…", icon: icons.string, run: () => startConnect(id) },
+    (() => {
+      const n = S.board!.edges.filter((e) => e.from === id || e.to === id).length;
+      return n ? { label: n === 1 ? "Cut its string" : `Cut its ${n} strings`, run: () => cutStrings(id) } : null;
+    })(),
     p.parent ? { label: "Take out of folder", run: () => run(() => api.setParent(b, id, null)) } : null,
     S.selected.size > 1 ? { label: `Folder around ${S.selected.size} pins…`, icon: icons.newFolder, hint: "Ctrl+G", run: newFolder } : null,
     { divider: true },
@@ -902,12 +906,51 @@ function connectClick(id: string) {
     S.connectFrom = id;
     return render();
   }
-  if (S.connectFrom !== id) {
-    const from = S.connectFrom;
-    run(() => api.connect(S.board!.id, from, id));
-  }
+  if (S.connectFrom !== id) toggleString(S.connectFrom, id);
   S.connectFrom = null;
   render();
+}
+
+/** The string between two pins (either direction), if there is one. */
+function edgeBetween(a: string, b: string): Edge | undefined {
+  return S.board?.edges.find((e) => (e.from === a && e.to === b) || (e.from === b && e.to === a));
+}
+
+/** Ties a string between two pins, or cuts it when they are already tied. */
+async function toggleString(a: string, b: string) {
+  const board = S.board!.id;
+  const e = edgeBetween(a, b);
+  if (!e) return run(() => api.connect(board, a, b));
+  const r = await run(() => api.disconnect(board, e.id));
+  if (r) toast("String cut", "info", { label: "Undo", run: undo });
+}
+
+/** Cuts every string of a pin, as one undo step. */
+async function cutStrings(id: string) {
+  const board = S.board!.id;
+  const ids = S.board!.edges.filter((e) => e.from === id || e.to === id).map((e) => e.id);
+  if (!ids.length) return;
+  await grouped(async () => {
+    for (const eid of ids) await run(() => api.disconnect(board, eid));
+  });
+  S.edge = null;
+  toast(ids.length === 1 ? "String cut" : `${ids.length} strings cut`, "info", { label: "Undo", run: undo });
+}
+
+/** Right-click on a string or its label. */
+function stringMenu(edgeId: string, x: number, y: number) {
+  const e = S.board?.edges.find((x) => x.id === edgeId);
+  if (!e) return;
+  S.edge = edgeId;
+  S.selected.clear();
+  render();
+  menu(x, y, [
+    { label: "Label…", run: async () => {
+      const v = await dialog("Label the string", [{ name: "label", label: "Label", value: e.label ?? "" }]);
+      if (v) run(() => api.connect(S.board!.id, e.from, e.to, v.label));
+    } },
+    { label: "Cut string", hint: "Del", icon: icons.string, run: () => toggleString(e.from, e.to) },
+  ]);
 }
 
 // ---------- pointer handling ----------
@@ -1166,7 +1209,7 @@ plane.addEventListener("pointerup", async (e) => {
       rubber = null;
       const el = document.elementFromPoint(e.clientX, e.clientY)?.closest(".pin") as HTMLElement | null;
       const to = el?.dataset.id;
-      if (to && to !== d.from) run(() => api.connect(b, d.from, to));
+      if (to && to !== d.from) toggleString(d.from, to);
       else drawStrings();
       break;
     }
@@ -1215,6 +1258,8 @@ plane.addEventListener("wheel", (e) => {
 plane.addEventListener("contextmenu", (e) => {
   e.preventDefault();
   if (interactive(e.target)) return;
+  const hit = (e.target as Element).closest?.("path.hit, g.tag") as SVGElement | null;
+  if (hit) return stringMenu(hit.dataset.edges!.split(" ")[0], e.clientX, e.clientY);
   const id = ((e.target as Element).closest(".pin") as HTMLElement | null)?.dataset.id;
   if (id) pinMenu(id, e.clientX, e.clientY);
   else planeMenu(e.clientX, e.clientY);
