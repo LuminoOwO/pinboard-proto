@@ -1,10 +1,48 @@
 diff --git a/winit-gtk4/src/dnd.rs b/winit-gtk4/src/dnd.rs
-index 65c9907..a858a42 100644
+index 65c9907..c07b89e 100644
 --- a/winit-gtk4/src/dnd.rs
 +++ b/winit-gtk4/src/dnd.rs
-@@ -303,7 +303,18 @@ pub(crate) fn connect_ingoing_drag(
+@@ -82,6 +82,9 @@ pub(crate) fn connect_ingoing_drag(
+             | gdk::DragAction::LINK
+             | gdk::DragAction::ASK,
+     );
++    // Pinboard: also take plain text, so a link (or tab) dragged from Firefox, which offers
++    // text/x-moz-url and text/plain but no text/uri-list, comes through as its web address.
++    target.set_types(&[gdk::FileList::static_type(), String::static_type()]);
+     target.set_preload(true);
+ 
+     let drag_state = Rc::new(RefCell::new(WindowDragState::default()));
+@@ -109,8 +112,13 @@ pub(crate) fn connect_ingoing_drag(
+                 let actions = drop.actions();
+                 let shared = shared.clone();
+                 let drag_state = drag_state.clone();
++                let wanted = if drop.formats().contains_type(gdk::FileList::static_type()) {
++                    gdk::FileList::static_type()
++                } else {
++                    String::static_type()
++                };
+                 drop.read_value_async(
+-                    gdk::FileList::static_type(),
++                    wanted,
+                     gtk4::glib::Priority::DEFAULT,
+                     None::<&gtk4::gio::Cancellable>,
+                     move |result| {
+@@ -302,8 +310,31 @@ pub(crate) fn connect_ingoing_drag(
+ }
  
  fn paths_from_value(value: &gtk4::glib::Value) -> Option<Vec<PathBuf>> {
++    // Pinboard: plain text that is nothing but web addresses (one per line) counts as those addresses.
++    if let Ok(text) = value.get::<String>() {
++        let urls: Vec<PathBuf> = text
++            .lines()
++            .map(str::trim)
++            .filter(|l| !l.is_empty() && !l.starts_with('#'))
++            .map(|l| (l.starts_with("https://") || l.starts_with("http://")) && !l.contains(char::is_whitespace))
++            .zip(text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')))
++            .map(|(ok, l)| ok.then(|| PathBuf::from(l)))
++            .collect::<Option<_>>()?;
++        return (!urls.is_empty()).then_some(urls);
++    }
      let file_list = value.get::<gdk::FileList>().ok()?;
 -    let paths: Vec<_> = file_list.files().into_iter().filter_map(|file| file.path()).collect();
 +    // Pinboard: keep web addresses too (a link dragged from a browser), as their URI; GTK turns a

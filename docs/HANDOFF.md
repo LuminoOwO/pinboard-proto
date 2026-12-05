@@ -218,8 +218,13 @@ Not tested yet (good first jobs on the new PC):
     winit-gtk4 handler, which kept only local file paths; `src-tauri/chromium/patches/winit-gtk4/0001-keep-
     web-uris-in-drops.patch` keeps http(s) addresses too, and `scripts/chromium.py` now checks out and patches
     winit-gtk4 in `.tools/winit-gtk4-src` (all its crates via `[patch."https://github.com/tauri-apps/winit-gtk4"]`).
-    Builds fine; a real Firefox → app drag could NOT be verified on the bare Xvfb test display (no drag events
-    arrived at all there, not even for file links), so it needs a check on a real desktop.
+    Firefox link drags offer text/x-moz-url, _NETSCAPE_URL, text/html and text/plain but NO text/uri-list,
+    so the file-list-only drop target never fired (the "sometimes": only drags that happen to include
+    text/uri-list worked). The patch also accepts plain text and keeps it when it is only http(s) addresses.
+    Verified: real Firefox → app drags on Xvfb **with a window manager** (openbox; without one, X11 drag and
+    drop between programs doesn't happen at all): 10/10. The pin gets the address only (no title) on this
+    path. Tab drags untested (couldn't drag a tab out of Playwright's Firefox). To see what a drag offers,
+    a tiny GTK4 probe window helps (pinboard-work/dndprobe.py on the Claude container).
 13. ~~All dialogs were invisible~~ (7.css hides `.window[role=dialog]` unless it's the URL `:target`, and
     its selector beat `.pb-dialog`): fixed. Link, File, Folder, Edit, Rename, Delete… dialogs show again.
     If the user's installed 0.1.0 build has no dialogs, that's why.
