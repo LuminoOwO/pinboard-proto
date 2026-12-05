@@ -95,13 +95,19 @@ it isn't needed: `pinboard-mcp` uses the folder chosen in Pinboard's
 With your boards on `pinboard-server`, Claude on the web, on your phone and in Claude Desktop
 can reach them like the GitHub connector, without anything running on your computer:
 
-1. On claude.ai: **Settings → Connectors → Add custom connector**.
-2. Name: `Pinboard`. URL: your server's address plus `/mcp`, for example
-   `https://pinboard.example.com/mcp` (the web page's ⚙ Settings shows yours).
-3. **Connect.** A Pinboard page opens: paste one of your device tokens (or nothing, if that
+1. On claude.ai: **Customize → Connectors** (claude.ai/customize/connectors) → **+ Add** →
+   **Add custom connector**.
+2. URL: your server's address plus `/mcp`, for example `https://pinboard.example.com/mcp`
+   (the web page's ⚙ Settings shows yours) → **Continue**. Check the name (`Pinboard`).
+3. Sign-in method: **OAuth** → **Automatic registration (DCR)** (not "Claude's OAuth client
+   (CIMD)", which Pinboard doesn't offer; no client ID or secret needed) → **Add**.
+4. **Connect.** A Pinboard page opens: paste one of your device tokens (or nothing, if that
    browser is logged in to the Pinboard web page) and click **Allow**.
    A token just for this is tidy: `pinboard-server token add "claude"`.
-4. In a chat, switch the Pinboard connector on (the tools menu) and ask away.
+5. In a chat: **+** (lower left) → **Connectors** → switch Pinboard on, and ask away.
+
+The server must be reachable from the internet over HTTPS on the normal port 443 (claude.ai
+connects from Anthropic's servers, and doesn't accept addresses with another port).
 
 The same sharing rules apply as below: only shared boards, read-only and hidden pins stay
 that way, new pins wait in the From Claude tray. Pictures can only be pinned by their web
