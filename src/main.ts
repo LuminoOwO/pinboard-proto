@@ -248,7 +248,7 @@ function inner(p: Pin): string {
         <div class="ttl">${esc(p.title || domain(p.url))}</div><div class="sub" title="${esc(p.url)}">${esc(p.url)}</div></div>`;
     case "image": {
       const src = p.asset ? assetUrlNow(b.id, p.asset) : p.url ?? "";
-      return `${pushpin}${claude}<figure class="polaroid"><img src="${esc(src)}" alt="${esc(p.title || p.asset || "picture")}" draggable="false" loading="lazy"/>
+      return `${pushpin}${claude}<figure class="polaroid" data-missing="${p.asset ? "This picture hasn't arrived yet. It comes from the device that added it." : "This picture can't be loaded right now."}"><img src="${esc(src)}" alt="${esc(p.title || p.asset || "picture")}" draggable="false" loading="lazy"/>
         <figcaption>${esc(p.title || p.asset || domain(p.url))}</figcaption></figure>`;
     }
     case "file":
@@ -2005,6 +2005,32 @@ const touchUi = () => matchMedia("(pointer: coarse)").matches;
   new ResizeObserver(sizes).observe(br);
   place();
 }
+
+// Pictures that can't be loaded (not synced here yet, or offline): a placeholder card instead of
+// the broken-image icon, and another try every 15 s until the picture is there.
+document.addEventListener("error", (e) => {
+  const img = e.target;
+  if (!(img instanceof HTMLImageElement) || !img.parentElement?.classList.contains("polaroid")) return;
+  img.parentElement.classList.add("missing");
+  if (img.dataset.retry) return;
+  img.dataset.retry = "1";
+  const again = () => {
+    if (!img.isConnected || !img.parentElement?.classList.contains("missing")) return;
+    const src = img.getAttribute("src");
+    if (!src) return;
+    // Our own pictures (the app's pinasset:// and the server ignore the query): a fresh address, so
+    // the engine really asks again instead of remembering the failure. Web pictures: just reload.
+    const ours = !/^https?:\/\//i.test(src) || src.startsWith(location.origin);
+    const n = Number(img.dataset.retry) + 1;
+    img.dataset.retry = String(n);
+    img.setAttribute("src", ours && !src.startsWith("data:") ? `${src.replace(/[?&]r=\d+$/, "")}${src.replace(/[?&]r=\d+$/, "").includes("?") ? "&" : "?"}r=${n}` : src);
+    setTimeout(again, 15_000);
+  };
+  setTimeout(again, 15_000);
+}, true);
+document.addEventListener("load", (e) => {
+  if (e.target instanceof HTMLImageElement) e.target.parentElement?.classList.remove("missing");
+}, true);
 
 // The sync state as a dot on the ⚙ button (desktop and phone app, when syncing is set up).
 function startSyncDot() {

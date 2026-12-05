@@ -449,7 +449,15 @@ pub fn picture_ext(b: &[u8]) -> Option<&'static str> {
 
 /// Writes through a temporary file and renames, so readers never see half a file.
 /// 8 hex characters of FNV-1a over the bytes (names, not security).
-fn fingerprint(bytes: &[u8]) -> String {
+/// The fingerprint in a picture name, if it has one (`cat-1a2b3c4d.png` → `1a2b3c4d`).
+pub fn name_fingerprint(name: &str) -> Option<&str> {
+    let stem = name.rsplit_once('.')?.0;
+    let fp = stem.rsplit_once('-')?.1;
+    (fp.len() == 8 && fp.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())).then_some(fp)
+}
+
+/// The 8-hex-digit content fingerprint that picture names carry (`<stem>-<fingerprint>.<ext>`).
+pub fn fingerprint(bytes: &[u8]) -> String {
     let mut h: u64 = 0xcbf29ce484222325;
     for b in bytes {
         h ^= u64::from(*b);

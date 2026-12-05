@@ -17,8 +17,8 @@ board='{"format":1,"id":"'$id'","name":"Smoke test","rev":1,"created":'$now',"up
 curl -sf "${auth[@]}" -H 'Content-Type: application/json' -d "$board" "$base/api/boards/$id/sync" | grep -q 'hello from the smoke test' || fail "sync"
 curl -sf "${auth[@]}" "$base/api/boards/$id" | grep -q 'hello from the smoke test' || fail "read back"
 printf '\x89PNG\r\n\x1a\nsmoke' > /tmp/pb-smoke.png
-[ "$(code "${auth[@]}" -X PUT --data-binary @/tmp/pb-smoke.png "$base/api/boards/$id/assets/smoke-00000000.png")" = 201 ] || fail "picture upload"
-cmp -s /tmp/pb-smoke.png <(curl -sf "${auth[@]}" "$base/api/boards/$id/assets/smoke-00000000.png") || fail "picture download"
+[ "$(code "${auth[@]}" -X PUT --data-binary @/tmp/pb-smoke.png "$base/api/boards/$id/assets/smoke.png")" = 201 ] || fail "picture upload"
+cmp -s /tmp/pb-smoke.png <(curl -sf "${auth[@]}" "$base/api/boards/$id/assets/smoke.png") || fail "picture download"
 [ "$(code "${auth[@]}" -X DELETE "$base/api/boards/$id")" = 200 ] || fail "delete"
 [ "$(code "${auth[@]}" -H 'Content-Type: application/json' -d "$board" "$base/api/boards/$id/sync")" = 410 ] || fail "an old copy must not bring a deleted board back"
 curl -sf "$base/" | grep -qi '<html' || fail "web page"

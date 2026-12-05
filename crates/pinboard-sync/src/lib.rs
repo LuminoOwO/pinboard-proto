@@ -92,9 +92,15 @@ impl Remote {
         if token.is_empty() {
             return Err("enter this device's token (make one on the server: pinboard-server token add <name>)".into());
         }
+        // No limit on a whole request: a big photo over mobile data can take minutes. Instead give
+        // up when connecting takes too long or the connection goes silent.
         let agent: ureq::Agent = ureq::Agent::config_builder()
             .http_status_as_error(false)
-            .timeout_global(Some(Duration::from_secs(60)))
+            .timeout_resolve(Some(Duration::from_secs(20)))
+            .timeout_connect(Some(Duration::from_secs(20)))
+            .timeout_per_read(Some(Duration::from_secs(60)))
+            .timeout_per_write(Some(Duration::from_secs(60)))
+            .timeout_recv_response(Some(Duration::from_secs(90)))
             .user_agent(concat!("pinboard/", env!("CARGO_PKG_VERSION")))
             .build()
             .into();
@@ -203,12 +209,14 @@ impl Remote {
         }
     }
 
-    fn get_asset(&self, id: &str, file: &str) -> Result<Vec<u8>> {
+    /// A picture from the server (`None`: it doesn't have it).
+    fn get_asset(&self, id: &str, file: &str) -> Result<Option<Vec<u8>>> {
         let (code, body) = self.get(&format!("/api/boards/{}/assets/{}", enc(id), enc(file)))?;
-        if code != 200 {
-            return Err(Self::fail(&format!("downloading {file}"), code, &body));
+        match code {
+            200 => Ok(Some(body)),
+            404 => Ok(None),
+            _ => Err(Self::fail(&format!("downloading {file}"), code, &body)),
         }
-        Ok(body)
     }
 
     fn put_asset(&self, id: &str, file: &str, bytes: &[u8]) -> Result<()> {
@@ -308,6 +316,8 @@ pub struct Report {
     pub pictures_down: usize,
     /// Things that didn't work this round (they're tried again next round).
     pub problems: Vec<String>,
+    /// Pictures a board uses that no device has sent to the server yet (not a problem here).
+    pub waiting: Vec<String>,
 }
 
 /// One sync round between `store` and the server. Network errors that stop the whole round
@@ -445,11 +455,26 @@ fn sync_pictures(store: &Store, remote: &Remote, board: &Board, report: &mut Rep
         let result = if here && !there.contains(name) {
             fs::read(&path).map_err(|e| format!("{name}: {e}")).and_then(|b| remote.put_asset(&board.id, name, &b)).map(|_| report.pictures_up += 1)
         } else if !here && there.contains(name) {
-            remote
-                .get_asset(&board.id, name)
-                .and_then(|b| fs::create_dir_all(&dir).map_err(|e| e.to_string()).and_then(|_| write_atomic(&path, &b).map_err(|e| e.to_string())).map_err(|e| format!("{name}: {e}")))
-                .map(|_| report.pictures_down += 1)
+            match remote.get_asset(&board.id, name) {
+                Ok(Some(b)) => fs::create_dir_all(&dir)
+                    .map_err(|e| e.to_string())
+                    .and_then(|_| write_atomic(&path, &b).map_err(|e| e.to_string()))
+                    .map_err(|e| format!("{name}: {e}"))
+                    .map(|_| report.pictures_down += 1),
+                Ok(None) => {
+                    report.waiting.push(name.to_string());
+                    ok = false;
+                    Ok(())
+                }
+                Err(e) => Err(e),
+            }
         } else {
+            if !here {
+                // Neither here nor on the server yet: the device that added it sends it (and the
+                // server tells us). Not this device's problem; look again next round.
+                report.waiting.push(name.to_string());
+                ok = false;
+            }
             Ok(())
         };
         if let Err(e) = result {

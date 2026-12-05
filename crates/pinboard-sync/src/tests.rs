@@ -85,6 +85,30 @@ fn two_devices_end_up_with_the_same_boards_and_pictures() {
 }
 
 #[test]
+fn a_picture_not_sent_yet_is_waiting_not_a_problem() {
+    let (_srv, url, token) = server();
+    let remote = Remote::new(&url, &token).unwrap();
+    let (mut phone, mut pc) = (Device::new(), Device::new());
+    let board = phone.store.create("Photos").unwrap();
+    let jpg = b"\xff\xd8\xff\xe0 a big photo".repeat(1000);
+    let asset = phone.store.import_asset(&board.id, "64133", &jpg).unwrap();
+    phone.store.update(&board.id, |b| b.add_pin(NewPin { kind: Some(Kind::Image), asset: Some(asset.clone()), x: Some(0.0), y: Some(0.0), ..Default::default() }).map(|_| ())).unwrap();
+    // The phone's upload didn't happen (say, cut off): hide the file from it for one round.
+    let file = phone.store.assets_dir(&board.id).join(&asset);
+    fs::rename(&file, file.with_extension("away")).unwrap();
+    let r = phone.sync(&remote);
+    assert_eq!(r.pictures_up, 0);
+    let r = pc.sync(&remote);
+    assert_eq!(r.waiting, vec![asset.clone()], "the pc waits for it, no problem: {r:?}");
+    // The phone has it again and sends it; the pc gets it on its next round.
+    fs::rename(file.with_extension("away"), &file).unwrap();
+    assert_eq!(phone.sync(&remote).pictures_up, 1);
+    let r = pc.sync(&remote);
+    assert_eq!((r.pictures_down, r.waiting.len()), (1, 0), "{r:?}");
+    assert_eq!(fs::read(pc.store.assets_dir(&board.id).join(&asset)).unwrap(), jpg);
+}
+
+#[test]
 fn deleting_a_board_reaches_the_other_devices() {
     let (_srv, url, token) = server();
     let remote = Remote::new(&url, &token).unwrap();

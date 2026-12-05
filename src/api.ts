@@ -31,7 +31,7 @@ export interface SyncStatus {
   device: string;
   message: string;
   last_ok: number;
-  last: null | { sent: number; received: number; deleted_here: number; deleted_there: number; pictures_up: number; pictures_down: number; problems: string[] };
+  last: null | { sent: number; received: number; deleted_here: number; deleted_there: number; pictures_up: number; pictures_down: number; problems: string[]; waiting?: string[] };
 }
 
 export const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;

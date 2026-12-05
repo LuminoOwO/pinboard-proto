@@ -198,6 +198,9 @@ html[data-strings="hidden"] #strings, html[data-strings="hidden"] #tags, html[da
 .polaroid { margin: 0; padding: 10px 10px 0; background: #fbfaf6; box-shadow: var(--paper-shadow); }
 :root[data-theme="dark"] .polaroid { background: #e9e6df; }
 .polaroid img { display: block; width: 100%; height: auto; min-height: 60px; max-height: 520px; object-fit: cover; background: #ddd; }
+.polaroid.missing img { display: none; }
+.polaroid.missing::before { content: attr(data-missing); display: flex; align-items: center; justify-content: center; min-height: 150px; padding: 0 16px; text-align: center; font-size: 12px; line-height: 1.4; color: #666;
+  background: repeating-linear-gradient(135deg, #ecebe6 0 10px, #e3e1da 10px 20px); border: 1px dashed #b9b6ad; }
 .polaroid figcaption { padding: 6px 2px 9px; text-align: center; font-size: 11.5px; color: #3a3a3a; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 /* folders, folded: an Explorer tile */

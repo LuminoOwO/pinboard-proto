@@ -413,12 +413,14 @@ mod tests {
         let (code, _, body) = http(&addr, "POST", "/api/cmd/add_paths", t, json!({"board": id, "paths": ["/etc"], "x": 0, "y": 0}).to_string().as_bytes());
         assert_eq!(code, 400, "the server never pins its own files: {}", String::from_utf8_lossy(&body));
         let png = b"\x89PNG\r\n\x1a\nfake";
-        assert_eq!(http(&addr, "PUT", &format!("/api/boards/{id}/assets/cat-12345678.png"), t, png).0, 201);
-        let (code, head, body) = http(&addr, "GET", &format!("/api/boards/{id}/assets/cat-12345678.png"), t, b"");
+        let name = format!("cat-{}.png", pinboard_core::fingerprint(png));
+        assert_eq!(http(&addr, "PUT", &format!("/api/boards/{id}/assets/{name}"), t, &png[..10]).0, 400, "a cut-off upload is refused");
+        assert_eq!(http(&addr, "PUT", &format!("/api/boards/{id}/assets/{name}"), t, png).0, 201);
+        let (code, head, body) = http(&addr, "GET", &format!("/api/boards/{id}/assets/{name}"), t, b"");
         assert_eq!((code, body.as_slice()), (200, &png[..]));
         assert!(head.contains("image/png"));
         let list = json_of(&http(&addr, "GET", &format!("/api/boards/{id}/assets"), t, b"").2);
-        assert_eq!(list["files"], json!(["cat-12345678.png"]));
+        assert_eq!(list["files"], json!([name]));
         assert_eq!(http(&addr, "GET", &format!("/api/boards/{id}/assets/..%2Fboard.json"), t, b"").0, 404);
         assert_eq!(http(&addr, "PUT", "/api/boards/..%2F..%2Fetc/assets/x.png", t, png).0, 400);
     }

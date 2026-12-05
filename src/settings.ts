@@ -66,6 +66,7 @@ function syncSection(box: HTMLElement, first: SyncStatus): () => void {
         <div class="set-cache"><span id="s-sync-msg"></span><button id="s-sync-go">Connect</button></div>`
       : `<p class="set-cur">Server: <code>${esc(st.server)}</code>${st.device ? `, as <b>${esc(st.device)}</b>` : ""}</p>
         <p class="set-ff ${st.state === "ok" ? "ok" : st.state === "syncing" ? "" : "missing"}" id="s-sync-state">${esc(syncLine(st))}${did && st.state === "ok" ? ` <span class="set-hint">(last round: ${esc(did)})</span>` : ""}</p>
+        ${r?.waiting?.length ? `<p class="set-hint" id="s-sync-waiting">${r.waiting.length === 1 ? "1 picture is" : `${r.waiting.length} pictures are`} still on the way from the device that added ${r.waiting.length === 1 ? "it" : "them"}.</p>` : ""}
         <div class="set-cache"><span>Boards sync by themselves, also after being offline.</span><button id="s-sync-now">Sync now</button><button id="s-sync-off">Stop syncing</button></div>`;
     box.querySelector("#s-sync-go")?.addEventListener("click", connect);
     box.querySelectorAll("#s-sync-url, #s-sync-token").forEach((el) => el.addEventListener("keydown", (e) => {

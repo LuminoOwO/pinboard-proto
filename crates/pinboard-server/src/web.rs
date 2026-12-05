@@ -569,12 +569,21 @@ impl Server {
                 }
                 Store::check_id(id).map_err(core)?;
                 let bytes = Self::body(req)?;
+                // Names carry a content fingerprint: a picture that doesn't match it arrived
+                // incomplete (a cut-off upload) and is refused, so the device sends it again.
+                let fp = pinboard_core::name_fingerprint(file);
+                if fp.is_some_and(|f| f != pinboard_core::fingerprint(&bytes)) {
+                    return Err(error(400, "the picture arrived incomplete (it doesn't match its name); send it again"));
+                }
                 let dir = self.store.assets_dir(id);
                 fs::create_dir_all(&dir).map_err(|e| error(500, &e.to_string()))?;
                 let target = dir.join(file);
-                // Names carry a content fingerprint: an existing file is the same picture.
-                if !target.exists() {
+                // An existing file with that name is the same picture, unless it's a broken copy.
+                let good = fs::read(&target).ok().is_some_and(|old| fp.is_none_or(|f| f == pinboard_core::fingerprint(&old)));
+                if !good {
                     pinboard_core::write_atomic(&target, &bytes).map_err(core)?;
+                    // Devices waiting for this picture fetch it now.
+                    self.changed(id);
                 }
                 Ok(json_reply(201, &json!({"name": file})))
             }
