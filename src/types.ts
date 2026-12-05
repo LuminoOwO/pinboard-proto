@@ -19,6 +19,8 @@ export interface Pin {
   folded?: boolean;
   inbox?: boolean;
   by?: string;
+  /** What AI assistants (the MCP server) may do with it; absent: open. Folders pass it on. */
+  ai?: AiRule;
   created: number;
   updated: number;
 }
@@ -40,6 +42,8 @@ export interface Board {
   pins: Pin[];
   edges: Edge[];
   next: number;
+  /** Shared with AI assistants (the MCP server). Off by default. */
+  ai_share?: boolean;
 }
 
 export interface BoardSummary {
@@ -49,7 +53,10 @@ export interface BoardSummary {
   inbox: number;
   updated: number;
   default: boolean;
+  ai_share: boolean;
 }
+
+export type AiRule = "open" | "read_only" | "hidden";
 
 export interface NewPin {
   kind: Kind;

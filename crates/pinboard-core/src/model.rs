@@ -80,6 +80,34 @@ fn is_false(b: &bool) -> bool {
 }
 
 /// One thing on the board.
+/// What AI assistants (through the MCP server) may do with a pin. Only the user sets this.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AiRule {
+    /// Read and change it (on a board that is shared with AI).
+    #[default]
+    Open,
+    /// Read it, but not change, move, remove or tie strings to it.
+    ReadOnly,
+    /// As if it weren't there.
+    Hidden,
+}
+
+impl AiRule {
+    pub fn is_open(&self) -> bool {
+        *self == AiRule::Open
+    }
+
+    pub fn parse(s: &str) -> Result<AiRule> {
+        match s.trim().to_lowercase().replace('-', "_").as_str() {
+            "open" | "change" | "rw" | "" => Ok(AiRule::Open),
+            "read_only" | "readonly" | "ro" | "read" => Ok(AiRule::ReadOnly),
+            "hidden" | "hide" | "none" => Ok(AiRule::Hidden),
+            other => err(format!("unknown AI rule '{other}' (open, read-only, hidden)")),
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Pin {
     pub id: String,
@@ -119,6 +147,9 @@ pub struct Pin {
     /// Who added it: "app", "cli" or "claude".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by: Option<String>,
+    /// What AI assistants (the MCP server) may do with this pin; a folder's rule covers its pins.
+    #[serde(default, skip_serializing_if = "AiRule::is_open")]
+    pub ai: AiRule,
     pub created: u64,
     pub updated: u64,
 }
@@ -208,6 +239,9 @@ pub struct Board {
     /// Next number for new pin / line ids.
     #[serde(default = "one")]
     pub next: u64,
+    /// Whether AI assistants (the MCP server) may see this board at all. Off by default.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub ai_share: bool,
 }
 
 fn one() -> u64 {
@@ -290,6 +324,7 @@ impl Board {
             pins: Vec::new(),
             edges: Vec::new(),
             next: 1,
+            ai_share: false,
         }
     }
 
@@ -446,6 +481,7 @@ impl Board {
                     folded: false,
                     inbox: false,
                     by: None,
+                    ai: AiRule::Open,
                     created: 0,
                     updated: 0,
                 }
@@ -481,6 +517,7 @@ impl Board {
             folded: false,
             inbox,
             by: new.by.and_then(opt),
+            ai: AiRule::Open,
             created: now,
             updated: now,
         };
@@ -739,6 +776,36 @@ impl Board {
             }
         }
         self.repair();
+    }
+
+    /// Sets what AI assistants may do with a pin (the user's choice; the MCP server never calls this).
+    pub fn set_ai(&mut self, id: &str, rule: AiRule) -> Result<Pin> {
+        let p = self.pin_mut(id)?;
+        p.ai = rule;
+        p.updated = now_ms();
+        Ok(p.clone())
+    }
+
+    /// The strictest AI rule on a pin and the folders around it.
+    pub fn ai_rule(&self, id: &str) -> AiRule {
+        let mut rule = AiRule::Open;
+        let mut cur = self.pin(id);
+        for _ in 0..64 {
+            let Some(p) = cur else { break };
+            rule = rule.max(p.ai);
+            cur = p.parent.as_deref().and_then(|f| self.pin(f));
+        }
+        rule
+    }
+
+    /// The board as an AI assistant may see it: hidden pins (and their strings) left out.
+    pub fn ai_view(&self) -> Board {
+        let mut b = self.clone();
+        let gone: std::collections::HashSet<String> =
+            self.pins.iter().filter(|p| self.ai_rule(&p.id) == AiRule::Hidden).map(|p| p.id.clone()).collect();
+        b.pins.retain(|p| !gone.contains(&p.id));
+        b.edges.retain(|e| !gone.contains(&e.from) && !gone.contains(&e.to));
+        b
     }
 
     /// Sanity fixes after loading a file someone edited by hand.

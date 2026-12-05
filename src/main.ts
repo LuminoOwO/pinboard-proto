@@ -46,6 +46,7 @@ app.innerHTML = `
 <div class="hud hud-tl">
   <button id="b-boards" title="Switch boards">${icons.boards}<span>Boards</span></button>
   <h1 id="board-name" title="Click to rename"></h1>
+  <button id="b-ai" aria-pressed="false" title="Share this board with AI assistants (MCP)">${icons.ai}<span>AI</span></button>
 </div>
 <div class="hud hud-tr">
   <button id="b-note" title="New note (N)">${icons.note}<span>Note</span></button>
@@ -236,7 +237,9 @@ function tile(p: Pin, head: string): string {
 
 function inner(p: Pin): string {
   const b = S.board!;
-  const claude = p.by === "claude" ? `<span class="by-claude" title="Pinned by Claude">${icons.claude}</span>` : "";
+  const aiBadge = p.ai === "read_only" ? `<span class="ai-badge" title="AI assistants can read this but not change it${p.kind === "folder" ? " (or anything inside)" : ""}">${icons.lock}</span>`
+      : p.ai === "hidden" ? `<span class="ai-badge" title="Hidden from AI assistants${p.kind === "folder" ? " (with everything inside)" : ""}">${icons.eyeOff}</span>` : "";
+  const claude = (p.by === "claude" ? `<span class="by-claude" title="Pinned by Claude">${icons.claude}</span>` : "") + aiBadge;
   const pushpin = `<span class="pushpin c-${p.color ?? defaultColor[p.kind]}" data-pushpin title="Drag to tie string to another pin"></span>`;
   switch (p.kind) {
     case "note":
@@ -268,7 +271,7 @@ function inner(p: Pin): string {
           <div class="ttl">${esc(p.title || "Folder")}</div><div class="sub">${n} pin${n === 1 ? "" : "s"} inside</div>
           <button class="unfold" data-unfold>Unfold</button></div>`;
       }
-      return `${pushpin}<div class="window glass active frame">
+      return `${pushpin}${aiBadge}<div class="window glass active frame">
         <div class="title-bar" data-grab><div class="title-bar-text">${icons.dir}<span>${esc(p.title || "Folder")}</span><small>${n} pin${n === 1 ? "" : "s"}</small></div>
           <div class="title-bar-controls"><button aria-label="Minimize" title="Fold" data-fold></button></div></div>
         <div class="window-body"></div><span class="grip" data-grip title="Resize"></span></div>`;
@@ -282,6 +285,10 @@ function render() {
   const b = S.board;
   if (!b) return;
   $("board-name").textContent = b.name;
+  $("b-ai").setAttribute("aria-pressed", String(!!b.ai_share));
+  $("b-ai").title = b.ai_share
+    ? "Shared with AI assistants (MCP): they can see this board, except hidden pins. Click to stop sharing."
+    : "Not shared with AI assistants. Click to share this board with them (MCP).";
   document.title = `${b.name} — Pinboard`;
   const keep = new Set<string>();
   const vis = b.pins.filter((p) => !p.inbox && !hidden(p));
@@ -833,6 +840,8 @@ function pinMenu(id: string, x: number, y: number) {
     p.parent ? { label: "Take out of folder", run: () => run(() => api.setParent(b, id, null)) } : null,
     S.selected.size > 1 ? { label: `Folder around ${S.selected.size} pins…`, icon: icons.newFolder, hint: "Ctrl+G", run: newFolder } : null,
     { divider: true },
+    ...aiItems(id),
+    { divider: true },
     { html: swatches },
     { divider: true },
     { label: S.selected.size > 1 ? `Remove ${S.selected.size} pins` : "Remove", hint: "Del", run: removeSelected },
@@ -846,6 +855,39 @@ function pinMenu(id: string, x: number, y: number) {
       });
     }),
   );
+}
+
+/** "AI access" in a pin's menu: what AI assistants (the MCP server) may do with the selected pins. */
+function aiItems(id: string) {
+  const p = byId(id)!;
+  const ids = S.selected.has(id) ? [...S.selected] : [id];
+  const cur = p.ai ?? "open";
+  const shared = !!S.board?.ai_share;
+  const opt = (rule: "open" | "read_only" | "hidden", label: string, icon: string) => ({
+    label: `${cur === rule ? "✓ " : ""}${label}`,
+    icon,
+    run: () => run(() => api.setAi(S.board!.id, ids, rule)).then(() => {
+      if (!shared && rule !== "open") toast("Saved. This board isn't shared with AI at all right now (AI button, top left).");
+    }),
+  });
+  return [
+    { label: shared ? "AI access" : "AI access (board not shared)", disabled: true },
+    opt("open", "AI can read and change it", icons.ai),
+    opt("read_only", "AI can only read it", icons.lock),
+    opt("hidden", "Hidden from AI", icons.eyeOff),
+  ];
+}
+
+/** Shares a board with AI assistants or stops sharing it. */
+async function setShare(board: string, share: boolean) {
+  try {
+    const r = await api.setBoardAi(board, share);
+    if (r.board.id === S.board?.id) setBoard(r.board);
+    toast(share ? `"${r.board.name}" is shared with AI assistants (hidden pins stay hidden)` : `"${r.board.name}" is no longer shared with AI assistants`);
+    refreshBoards();
+  } catch (err) {
+    toast(String(err), "error");
+  }
 }
 
 function planeMenu(x: number, y: number) {
@@ -1778,6 +1820,7 @@ function renderBoards() {
         ${S.boards.map((b) => `<li role="option" aria-selected="${b.id === cur}" data-id="${esc(b.id)}">
           <span class="bl-icon">${icons.boards}</span>
           <span class="bl-name">${esc(b.name)}${b.default ? ` <small>(default)</small>` : ""}</span>
+          <span class="bl-ai" title="Share with AI assistants (MCP)"><input type="checkbox" id="bl-ai-${esc(b.id)}" data-ai="${esc(b.id)}" ${b.ai_share ? "checked" : ""}/><label for="bl-ai-${esc(b.id)}">AI</label></span>
           <span class="bl-count">${b.pins}${b.inbox ? ` <b title="waiting from Claude">+${b.inbox}</b>` : ""}</span></li>`).join("")}
       </ul>
       <form class="bl-new"><input name="n" placeholder="New board name" aria-label="New board name"/><button>Make board</button></form>
@@ -1785,10 +1828,14 @@ function renderBoards() {
     </div>`;
   boardsWin.querySelector("[data-x]")!.addEventListener("click", () => toggleBoards(false));
   boardsWin.querySelectorAll<HTMLElement>("li[data-id]").forEach((li) =>
-    li.addEventListener("click", () => {
+    li.addEventListener("click", (e) => {
+      if ((e.target as Element).closest(".bl-ai")) return; // the AI checkbox, not "open this board"
       openBoard(li.dataset.id);
       toggleBoards(false);
     }),
+  );
+  boardsWin.querySelectorAll<HTMLInputElement>("[data-ai]").forEach((c) =>
+    c.addEventListener("change", () => setShare(c.dataset.ai!, c.checked)),
   );
   boardsWin.querySelector("form")!.addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -1944,6 +1991,7 @@ document.querySelectorAll<HTMLElement>("[data-sm]").forEach((b) =>
   ),
 );
 $("b-settings").addEventListener("click", () => showSettings());
+$("b-ai").addEventListener("click", () => S.board && setShare(S.board.id, !S.board.ai_share));
 $("b-theme").addEventListener("click", () => {
   const t: Theme = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
   document.documentElement.dataset.theme = t;

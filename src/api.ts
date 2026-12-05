@@ -1,7 +1,7 @@
 // Talks to the Rust side (src-tauri/src/lib.rs). Outside Tauri (a plain browser,
 // `npm run dev` for layout work) it uses an in-memory board instead.
 
-import type { Board, BoardSummary, Change, Edge, NewPin, Pin, PinPatch, Removed } from "./types";
+import type { AiRule, Board, BoardSummary, Change, Edge, NewPin, Pin, PinPatch, Removed } from "./types";
 import { mock, mockEvents } from "./mock";
 
 /** Per-computer settings (the app's config folder, not the shared data folder). */
@@ -62,6 +62,13 @@ export const api = {
   openPin: (board: string, id: string) => call<void>("open_pin", { board, id }),
   revealPin: (board: string, id: string) => call<void>("reveal_pin", { board, id }),
   info: () => call<{ data_dir: string; version: string; engine: string }>("app_info"),
+  /** Share a board with AI assistants (the MCP server) or stop sharing it. */
+  setBoardAi: (board: string, share: boolean) => call<Change>("set_board_ai", { board, share }),
+  /** What AI may do with these pins: open, read_only, hidden. */
+  setAi: (board: string, ids: string[], rule: AiRule) => call<Change>("set_ai", { board, ids, rule }),
+  getLocation: () => call<{ current: string; chosen: string | null; system: string; env: boolean }>("get_location"),
+  /** Choose the board folder (null: the system default), optionally copying the boards there; restarts the app. */
+  setLocation: (dir: string | null, copy: boolean) => call<void>("set_location", { dir, copy }),
   getSettings: () => call<Settings>("get_settings"),
   setSettings: (settings: Settings) => call<void>("set_settings", { settings }),
   videoInfo: () => call<CacheInfo>("video_info"),

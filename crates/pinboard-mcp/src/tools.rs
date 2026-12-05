@@ -1,11 +1,13 @@
-use pinboard_core::{Board, Kind, NewPin, Pin, PinPatch, Store};
+use pinboard_core::{AiRule, Board, Kind, NewPin, Pin, PinPatch, Store};
 use serde_json::{json, Map, Value};
 use std::path::Path;
 
 pub const INSTRUCTIONS: &str = "The user's pinboard: boards of pins (notes, links, images, files, dirs) that can sit in \
 folders and be connected with lines. Read with list_boards / get_board / search_pins before changing things. \
 Pins you add wait in the board's \"From Claude\" tray for the user to place, unless you pass x/y or a folder \
-(or place_on_board: true). Refer to pins by id (p12) or by their title. Leave the user's layout alone unless asked.";
+(or place_on_board: true). Refer to pins by id (p12) or by their title. Leave the user's layout alone unless asked. \
+Only boards the user shared with AI are visible; pins marked read_only can be read but not changed, moved, removed \
+or connected, and some pins may be hidden from you entirely. The user decides this in Pinboard; don't try to work around it.";
 
 fn s(desc: &str) -> Value {
     json!({"type": "string", "description": desc})
@@ -155,6 +157,9 @@ fn pin_json(b: &Board, p: &Pin) -> Value {
         m.insert("folded".into(), json!(p.folded));
         m.insert("pins_inside".into(), json!(b.descendants(&p.id).len()));
     }
+    if b.ai_rule(&p.id) == AiRule::ReadOnly {
+        m.insert("read_only".into(), json!(true));
+    }
     if p.inbox {
         m.insert("in_tray".into(), json!(true));
     } else {
@@ -178,14 +183,86 @@ fn board_json(b: &Board) -> Value {
     })
 }
 
+// ---------- what AI may see and change (only the user sets this, in the app or with `pin`) ----------
+// A board must be shared with AI (Board::ai_share, off by default). On a shared board each pin is open,
+// read-only or hidden (AiRule, folders pass it on); hidden pins don't exist for these tools.
+
+fn not_shared(b: &Board, named: bool) -> String {
+    if named {
+        format!("The board '{}' isn't shared with AI assistants. The user can share it in Pinboard (Boards panel, \"Share with AI\").", b.name)
+    } else {
+        "The user's default board isn't shared with AI assistants. Use list_boards for the shared ones, or ask the user to share a board in Pinboard (Boards panel, \"Share with AI\").".into()
+    }
+}
+
+/// The id of a board the user shared with AI (the default board when `r` is None).
+fn shared(store: &Store, r: Option<&str>) -> Result<String, String> {
+    // The store's own "no board" message lists every board; name only the shared ones here.
+    let id = store.resolve(r).map_err(|_| {
+        let names: Vec<String> = store.list().unwrap_or_default().into_iter().filter(|b| b.ai_share).map(|b| b.name).collect();
+        let list = if names.is_empty() { "none yet".to_string() } else { names.join(", ") };
+        format!("No shared board '{}'. Boards shared with AI assistants: {list}.", r.unwrap_or(""))
+    })?;
+    let b = store.load(&id).map_err(|x| x.to_string())?;
+    if b.ai_share {
+        Ok(id)
+    } else {
+        Err(not_shared(&b, r.is_some()))
+    }
+}
+
+/// A pin by id or title, as AI sees the board (hidden pins aren't found).
+fn find(b: &Board, r: &str) -> pinboard_core::Result<String> {
+    b.ai_view().find_id(r)
+}
+
+/// Errors unless AI may change this pin (and, for a folder, everything in it).
+fn writable(b: &Board, id: &str) -> pinboard_core::Result<()> {
+    let ro = |p: &str| b.ai_rule(p) != AiRule::Open;
+    if ro(id) {
+        let label = b.pin(id).map(|p| p.label()).unwrap_or_default();
+        return Err(pinboard_core::Error(format!("'{label}' is read-only for AI assistants (the user protected it)")));
+    }
+    if b.descendants(id).iter().any(|k| ro(k)) {
+        let label = b.pin(id).map(|p| p.label()).unwrap_or_default();
+        return Err(pinboard_core::Error(format!("the folder '{label}' holds pins the user protected from AI changes")));
+    }
+    Ok(())
+}
+
+fn find_writable(b: &Board, r: &str) -> pinboard_core::Result<String> {
+    let id = find(b, r)?;
+    writable(b, &id)?;
+    Ok(id)
+}
+
 pub fn call(store: &Store, name: &str, a: &Value) -> Result<Value, String> {
     let e = |x: pinboard_core::Error| x.to_string();
-    let board = || store.resolve(arg(a, "board")).map_err(e);
+    let board = || shared(store, arg(a, "board"));
     match name {
-        "list_boards" => Ok(json!({"boards": store.list().map_err(e)?})),
-        "get_board" => Ok(board_json(&store.load(&board()?).map_err(e)?)),
+        "list_boards" => {
+            let boards: Vec<_> = store.list().map_err(e)?.into_iter().filter(|b| b.ai_share).collect();
+            let mut v = json!({"boards": boards});
+            if boards.is_empty() {
+                v["note"] = json!("No boards are shared with AI assistants yet. The user can share boards in Pinboard (Boards panel, \"Share with AI\"), or you can make a new one with create_board.");
+            }
+            Ok(v)
+        }
+        "get_board" => Ok(board_json(&store.load(&board()?).map_err(e)?.ai_view())),
         "search_pins" => {
+            if let Some(r) = arg(a, "board") {
+                shared(store, Some(r))?;
+            }
             let found = store.search(req(a, "query")?, arg(a, "board")).map_err(e)?;
+            // Only shared boards, only pins AI may see.
+            let mut boards = std::collections::HashMap::<String, Option<Board>>::new();
+            let found: Vec<_> = found
+                .into_iter()
+                .filter(|f| {
+                    let b = boards.entry(f.board.clone()).or_insert_with(|| store.load(&f.board).ok().filter(|b| b.ai_share));
+                    b.as_ref().is_some_and(|b| b.ai_rule(&f.pin.id) != AiRule::Hidden)
+                })
+                .collect();
             Ok(json!({"found": found.iter().map(|f| {
                 let mut v = json!({"board": f.board_name, "board_id": f.board, "id": f.pin.id, "kind": f.pin.kind.name(), "label": f.pin.label()});
                 if !f.pin.text.is_empty() { v["text"] = json!(f.pin.text); }
@@ -221,12 +298,24 @@ pub fn call(store: &Store, name: &str, a: &Value) -> Result<Value, String> {
                     return Err(format!("path must be absolute: {p}"));
                 }
             }
+            let place = a.get("place_on_board").and_then(Value::as_bool).unwrap_or(false);
+            new.inbox = !place && new.parent.is_none() && new.x.is_none();
+            // Into a folder AI may change, checked before copying a picture in.
+            if let Some(f) = &new.parent {
+                let b = store.load(&id).map_err(e)?;
+                new.parent = Some(find_writable(&b, f).map_err(e)?);
+            }
             if let Some(img) = arg(a, "image_path") {
                 new.asset = Some(store.import_asset_file(&id, Path::new(img)).map_err(e)?);
             }
-            let place = a.get("place_on_board").and_then(Value::as_bool).unwrap_or(false);
-            new.inbox = !place && new.parent.is_none() && new.x.is_none();
-            let (b, p) = store.update(&id, |b| b.add_pin(new)).map_err(e)?;
+            let (b, p) = store
+                .update(&id, |b| {
+                    if let Some(f) = &new.parent {
+                        writable(b, f)?;
+                    }
+                    b.add_pin(new)
+                })
+                .map_err(e)?;
             let mut v = pin_json(&b, &p);
             v["note"] = json!(if p.inbox {
                 "Waiting in the board's 'From Claude' tray for the user to place."
@@ -238,7 +327,7 @@ pub fn call(store: &Store, name: &str, a: &Value) -> Result<Value, String> {
         "unpin" => {
             let pin = req(a, "pin")?.to_string();
             let (_, p) = store.update(&board()?, |b| {
-                let id = b.find_id(&pin)?;
+                let id = find_writable(b, &pin)?;
                 b.remove_pin(&id)
             }).map_err(e)?;
             Ok(json!({"removed": p.id, "label": p.label()}))
@@ -254,10 +343,10 @@ pub fn call(store: &Store, name: &str, a: &Value) -> Result<Value, String> {
                 ..Default::default()
             };
             let (b, p) = store.update(&board()?, |b| {
-                let id = b.find_id(&pin)?;
+                let id = find_writable(b, &pin)?;
                 b.update_pin(&id, patch)
             }).map_err(e)?;
-            Ok(pin_json(&b, &p))
+            Ok(pin_json(&b.ai_view(), &p))
         }
         "move_pin" => {
             let pin = req(a, "pin")?.to_string();
@@ -265,12 +354,13 @@ pub fn call(store: &Store, name: &str, a: &Value) -> Result<Value, String> {
             let out = a.get("out_of_folder").and_then(Value::as_bool).unwrap_or(false);
             let (x, y) = (num(a, "x"), num(a, "y"));
             let (b, p) = store.update(&board()?, |b| {
-                let id = b.find_id(&pin)?;
+                let id = find_writable(b, &pin)?;
                 if out {
                     b.set_parent(&id, None)?;
                 }
                 if let Some(f) = &folder {
-                    b.set_parent(&id, Some(f))?;
+                    let f = find_writable(b, f)?;
+                    b.set_parent(&id, Some(&f))?;
                 }
                 if x.is_some() || y.is_some() {
                     let cur = b.pin(&id).cloned().expect("pin");
@@ -278,18 +368,24 @@ pub fn call(store: &Store, name: &str, a: &Value) -> Result<Value, String> {
                 }
                 Ok(b.pin(&id).cloned().expect("pin"))
             }).map_err(e)?;
-            Ok(pin_json(&b, &p))
+            Ok(pin_json(&b.ai_view(), &p))
         }
         "connect" => {
             let (from, to) = (req(a, "from")?.to_string(), req(a, "to")?.to_string());
             let label = arg(a, "label").map(String::from);
-            let (b, edge) = store.update(&board()?, |b| b.connect(&from, &to, label)).map_err(e)?;
+            let (b, edge) = store.update(&board()?, |b| {
+                let (f, t) = (find_writable(b, &from)?, find_writable(b, &to)?);
+                b.connect(&f, &t, label)
+            }).map_err(e)?;
             let l = |id: &str| b.pin(id).map(|p| p.label()).unwrap_or_default();
             Ok(json!({"line": edge.id, "from": l(&edge.from), "to": l(&edge.to), "label": edge.label}))
         }
         "disconnect" => {
             let (from, to) = (req(a, "from")?.to_string(), req(a, "to")?.to_string());
-            let (_, edge) = store.update(&board()?, |b| b.disconnect(&from, Some(&to))).map_err(e)?;
+            let (_, edge) = store.update(&board()?, |b| {
+                let (f, t) = (find_writable(b, &from)?, find_writable(b, &to)?);
+                b.disconnect(&f, Some(&t))
+            }).map_err(e)?;
             Ok(json!({"removed_line": edge.id}))
         }
         "make_folder" => {
@@ -299,18 +395,29 @@ pub fn call(store: &Store, name: &str, a: &Value) -> Result<Value, String> {
                 .and_then(Value::as_array)
                 .map(|v| v.iter().filter_map(Value::as_str).map(String::from).collect())
                 .unwrap_or_default();
-            let (b, f) = store.update(&board()?, |b| b.make_folder(&name, &pins, Some("claude".into()))).map_err(e)?;
-            Ok(pin_json(&b, &f))
+            let (b, f) = store.update(&board()?, |b| {
+                let ids = pins.iter().map(|r| find_writable(b, r)).collect::<pinboard_core::Result<Vec<_>>>()?;
+                b.make_folder(&name, &ids, Some("claude".into()))
+            }).map_err(e)?;
+            Ok(pin_json(&b.ai_view(), &f))
         }
         "fold" => {
             let folder = req(a, "folder")?.to_string();
             let folded = a.get("folded").and_then(Value::as_bool).ok_or("'folded' is required")?;
-            let (b, f) = store.update(&board()?, |b| b.set_folded(&folder, folded)).map_err(e)?;
-            Ok(pin_json(&b, &f))
+            let (b, f) = store.update(&board()?, |b| {
+                let id = find_writable(b, &folder)?;
+                b.set_folded(&id, folded)
+            }).map_err(e)?;
+            Ok(pin_json(&b.ai_view(), &f))
         }
         "create_board" => {
-            let b = store.create(req(a, "name")?).map_err(e)?;
-            Ok(json!({"id": b.id, "name": b.name}))
+            // A board Claude makes is shared with AI from the start (the user can turn it off).
+            let made = store.create(req(a, "name")?).map_err(e)?;
+            let (b, _) = store.update(&made.id, |b| {
+                b.ai_share = true;
+                Ok(())
+            }).map_err(e)?;
+            Ok(json!({"id": b.id, "name": b.name, "note": "Shared with AI assistants (the user can change that in Pinboard)."}))
         }
         _ => Err(format!("unknown tool '{name}'")),
     }
@@ -320,10 +427,22 @@ pub fn call(store: &Store, name: &str, a: &Value) -> Result<Value, String> {
 mod tests {
     use super::*;
 
+    /// The default board, shared with AI (as the user would in the app).
+    fn shared_store(d: &tempfile::TempDir) -> Store {
+        let st = Store::open(d.path()).unwrap();
+        let id = st.resolve(None).unwrap();
+        st.update(&id, |b| {
+            b.ai_share = true;
+            Ok(())
+        })
+        .unwrap();
+        st
+    }
+
     #[test]
     fn claude_flow() {
         let d = tempfile::tempdir().unwrap();
-        let st = Store::open(d.path()).unwrap();
+        let st = shared_store(&d);
         let r = call(&st, "pin", &json!({"kind": "note", "text": "- [ ] buy rack screws"})).unwrap();
         assert_eq!(r["in_tray"], json!(true));
         let r2 = call(&st, "pin", &json!({"kind": "link", "url": "wiki.archlinux.org/title/Wake-on-LAN", "title": "WoL", "place_on_board": true})).unwrap();
@@ -340,6 +459,76 @@ mod tests {
         let list = call(&st, "list_boards", &json!({})).unwrap();
         assert_eq!(list["boards"][0]["inbox"], json!(1));
         assert!(call(&st, "pin", &json!({"kind": "file", "path": "relative.txt"})).is_err());
+    }
+
+    #[test]
+    fn boards_are_private_until_shared() {
+        let d = tempfile::tempdir().unwrap();
+        let st = Store::open(d.path()).unwrap();
+        let id = st.resolve(None).unwrap();
+        st.update(&id, |b| b.add_pin(NewPin { kind: Some(Kind::Note), text: "tax number 123".into(), ..Default::default() }).map(|_| ())).unwrap();
+        // Not shared: nothing is visible or changeable.
+        assert_eq!(call(&st, "list_boards", &json!({})).unwrap()["boards"], json!([]));
+        assert!(call(&st, "get_board", &json!({})).unwrap_err().contains("isn't shared"));
+        assert!(call(&st, "get_board", &json!({"board": "Project ideas"})).unwrap_err().contains("isn't shared"));
+        st.create("Secret plans").unwrap();
+        let err = call(&st, "get_board", &json!({"board": "nonexistent"})).unwrap_err();
+        assert!(!err.contains("Secret") && !err.contains("Project ideas"), "unshared board names don't leak: {err}");
+        assert_eq!(call(&st, "search_pins", &json!({"query": "tax"})).unwrap()["found"], json!([]));
+        assert!(call(&st, "pin", &json!({"kind": "note", "text": "x"})).is_err());
+        // A board Claude makes itself is shared.
+        call(&st, "create_board", &json!({"name": "Claude's ideas"})).unwrap();
+        let list = call(&st, "list_boards", &json!({})).unwrap();
+        assert_eq!(list["boards"].as_array().unwrap().len(), 1);
+        call(&st, "pin", &json!({"board": "Claude's ideas", "kind": "note", "text": "hello", "place_on_board": true})).unwrap();
+    }
+
+    #[test]
+    fn protected_and_hidden_pins() {
+        let d = tempfile::tempdir().unwrap();
+        let st = shared_store(&d);
+        let id = st.resolve(None).unwrap();
+        st.update(&id, |b| {
+            let note = |t: &str| NewPin { kind: Some(Kind::Note), text: t.into(), x: Some(0.0), y: Some(0.0), ..Default::default() };
+            let open = b.add_pin(note("open idea"))?;
+            let ro = b.add_pin(note("signed contract"))?;
+            let secret = b.add_pin(note("bank login hint"))?;
+            let inside = b.add_pin(note("inside the private folder"))?;
+            let f = b.make_folder("Private", &[inside.id.clone()], None)?;
+            b.set_ai(&ro.id, AiRule::ReadOnly)?;
+            b.set_ai(&secret.id, AiRule::Hidden)?;
+            b.set_ai(&f.id, AiRule::Hidden)?;
+            b.connect(&open.id, &secret.id, None)?;
+            Ok(())
+        })
+        .unwrap();
+        let b = call(&st, "get_board", &json!({})).unwrap();
+        let text = b.to_string();
+        assert!(text.contains("open idea") && text.contains("signed contract"));
+        assert!(!text.contains("bank login") && !text.contains("Private") && !text.contains("inside the private"), "hidden pins (and a hidden folder's pins) are left out");
+        assert_eq!(b["lines"], json!([]), "strings to hidden pins are left out");
+        assert!(text.contains("\"read_only\":true"));
+        assert_eq!(call(&st, "search_pins", &json!({"query": "bank"})).unwrap()["found"], json!([]));
+        assert_eq!(call(&st, "search_pins", &json!({"query": "inside"})).unwrap()["found"], json!([]));
+        // Read-only: no changes, moves, removal or strings.
+        for (tool, args) in [
+            ("update_pin", json!({"pin": "signed contract", "text": "changed"})),
+            ("unpin", json!({"pin": "signed contract"})),
+            ("move_pin", json!({"pin": "signed contract", "x": 500})),
+            ("connect", json!({"from": "open idea", "to": "signed contract"})),
+            ("make_folder", json!({"name": "F", "pins": ["signed contract"]})),
+        ] {
+            let err = call(&st, tool, &args).unwrap_err();
+            assert!(err.contains("read-only"), "{tool}: {err}");
+        }
+        // Hidden: as if it weren't there.
+        let err = call(&st, "update_pin", &json!({"pin": "bank login hint", "text": "x"})).unwrap_err();
+        assert!(err.contains("no pin"), "{err}");
+        assert!(call(&st, "pin", &json!({"kind": "note", "text": "x", "folder": "Private"})).is_err());
+        // The open pin still works.
+        call(&st, "update_pin", &json!({"pin": "open idea", "text": "open idea, edited"})).unwrap();
+        let after = st.load(&id).unwrap();
+        assert!(after.pins.iter().any(|p| p.text == "signed contract"), "read-only pin unchanged");
     }
 
     #[test]

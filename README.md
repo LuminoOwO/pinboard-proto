@@ -58,8 +58,19 @@ JSON. The app redraws by itself when `pin` changes something.
 
 ## Claude
 
-`pinboard-mcp` is an MCP server (stdio). It lets Claude list and read boards,
-search pins, pin, unpin, move, connect, make folders and fold them.
+`pinboard-mcp` is an MCP server (stdio). It lets Claude (or any other MCP client)
+list and read boards, search pins, pin, unpin, move, connect, make folders and fold them.
+
+**Nothing is shared by default.** An AI assistant only sees boards you share with it:
+the **AI** button next to the board name, or the AI checkbox in the Boards panel
+(`pin board share <board> on|off` in a terminal). On a shared board, a pin's or folder's
+right-click menu sets what AI may do with it (a folder's choice covers everything inside):
+
+- *AI can read and change it* (the default)
+- *AI can only read it*: it can't be edited, moved, removed or tied with strings
+- *Hidden from AI*: as if it weren't there (not listed, not searchable, its strings left out)
+
+The MCP server can't change these settings. Boards Claude creates itself start out shared.
 
 **Claude Code**
 
@@ -85,8 +96,10 @@ One folder per board, plain JSON plus a folder of pictures, shared by the app,
 - Windows: `%APPDATA%\pinboard\boards\<board>\board.json`
 - Android: inside the app (no `pin` / Claude there yet)
 
-Set `PINBOARD_DIR` to use another folder (a synced one, a git repo). Deleted
-boards go to `<data>/trash/`. `pin path` prints the folder.
+To use another folder (a synced one, a git repo), pick it in **Settings → Board folder**
+(it can copy your boards there; the choice is saved in `~/.config/pinboard/location`, so
+`pin` and the MCP server follow it too). `PINBOARD_DIR` still wins over that. Deleted
+boards go to `<data>/trash/`. `pin path` prints the folder in use.
 
 ## Install
 

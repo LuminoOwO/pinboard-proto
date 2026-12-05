@@ -106,7 +106,7 @@ on Android the app's own data folder.
 - `pin` (see README for examples): boards, board new/rename/rm/default, ls [--tree], add
   note|link|image|file|dir|folder, rm, mv (--at/--in/--out), edit, connect, disconnect,
   fold, unfold, search, path. `--json`, `-b <board>`. Pins by id or (part of) title.
-- `pinboard-mcp`: protocol versions 2024-11-05 … 2025-11-25; tools list_boards, get_board,
+- `pinboard-mcp` (only boards shared with AI, see §9 item 21): protocol versions 2024-11-05 … 2025-11-25; tools list_boards, get_board,
   search_pins, pin, unpin, update_pin, move_pin, connect, disconnect, make_folder, fold,
   create_board. Registered with `claude mcp add pinboard -- pinboard-mcp`.
 
@@ -231,6 +231,16 @@ Not tested yet (good first jobs on the new PC):
     folder (default: app cache dir / video); ffmpeg program. ffmpeg → WebM (VP9 realtime + Opus), progress
     via `video-progress` events, served as `pinfile://…?transcoded`. Cache key = FNV-1a of path+size+mtime.
     Tested end to end in the real Chromium app with the user's H.264/AAC clip (curt.mp4).
+21. AI access (2026-12-05, owner's request): `Board.ai_share` (off by default, also for old boards) and
+    `Pin.ai` = open / read_only / hidden (`AiRule`; folders pass it on, strictest wins: `Board::ai_rule`,
+    `Board::ai_view`). Enforced in crates/pinboard-mcp/src/tools.rs (lookups go through the AI view, every
+    change through `find_writable`; error messages never name unshared boards). Boards made by Claude start
+    shared. UI: AI button by the board name, AI checkbox in the Boards panel, "AI access" in the pin menu,
+    lock / crossed-eye badges. CLI: `pin board share`, `pin edit --ai`, shown in `pin ls` / `pin boards`.
+    Tested with the real pinboard-mcp binary over stdio.
+22. Board folder setting: `~/.config/pinboard/location` (one line), read by `Store::default_root` after
+    `$PINBOARD_DIR`; Settings → Board folder writes it (optionally copying boards, existing ones kept) and
+    restarts the app. Tested in the real app with temporary XDG folders: restart, copy, `pin path` follows.
 13. ~~All dialogs were invisible~~ (7.css hides `.window[role=dialog]` unless it's the URL `:target`, and
     its selector beat `.pb-dialog`): fixed. Link, File, Folder, Edit, Rename, Delete… dialogs show again.
     If the user's installed 0.1.0 build has no dialogs, that's why.

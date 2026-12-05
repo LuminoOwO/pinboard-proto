@@ -149,6 +149,17 @@ html[data-strings="hidden"] #strings, html[data-strings="hidden"] #tags, html[da
 .pin.connect-from .pushpin { box-shadow: 0 0 0 3px #fff, 0 0 14px 6px #5dc4f0; }
 .by-claude { position: absolute; right: 6px; top: 6px; width: 15px; height: 15px; z-index: 3; }
 .by-claude svg { width: 100%; height: 100%; }
+/* AI access: a badge on pins with their own rule (folders pass it on to what's inside). */
+.ai-badge { position: absolute; left: 6px; top: 6px; width: 15px; height: 15px; z-index: 3; filter: drop-shadow(0 1px 1px rgba(0, 0, 0, 0.35)); }
+.ai-badge svg { width: 100%; height: 100%; display: block; }
+.k-folder:not(.folded) > .ai-badge { left: auto; right: 34px; top: 7px; z-index: 5; }
+#b-ai { gap: 4px; }
+#b-ai svg { width: 16px; height: 16px; }
+#b-ai[aria-pressed="false"] { opacity: 0.6; }
+#b-ai[aria-pressed="false"] svg { filter: grayscale(1); }
+#b-ai[aria-pressed="true"] { background: linear-gradient(#cde6f7, #a9d1f0); border-color: #3c7fb1; }
+:root[data-theme="dark"] #b-ai[aria-pressed="true"] { background: linear-gradient(#2f5680, #24456a); border-color: #5b8fc9; }
+.bl-ai { display: inline-flex; align-items: center; font-size: 11px; }
 
 /* selected: the Windows 7 blue glow */
 .pin.selected > .paper, .pin.selected > .card, .pin.selected > .polaroid, .pin.selected > .folder-card, .pin.selected > .frame { box-shadow: var(--sel), var(--paper-shadow); }
@@ -348,6 +359,11 @@ html[data-strings="hidden"] #strings, html[data-strings="hidden"] #tags, html[da
    straight through the legend; invisible on light windows, a line through the heading in dark. */
 :root[data-theme="dark"] fieldset { border-color: #46525e; box-shadow: none; }
 #settings .set-hint { margin: 0 0 8px; opacity: 0.85; }
+#settings .set-cur { margin: 0 0 8px; font-size: 11px; word-break: break-all; }
+#settings code { font-size: 11px; }
+/* Tall: centred and never taller than the window, the body scrolls. */
+.window.pb-dialog#settings[role="dialog"] { top: 50%; max-height: calc(100vh - 16px); display: flex; flex-direction: column; overflow: hidden; }
+#settings .window-body { overflow: auto; min-height: 0; }
 #settings .set-ff { margin: 4px 0 8px 22px; font-size: 11px; }
 #settings .set-ff.ok { color: #2a7a2a; }
 #settings .set-ff.missing { color: #b3261e; }

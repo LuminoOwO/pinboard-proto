@@ -1,7 +1,7 @@
 //! `pin`: the pinboard from the terminal. Works while the app is open; it redraws by itself.
 
 use clap::{Parser, Subcommand};
-use pinboard_core::{Board, Kind, NewPin, PinPatch, Store};
+use pinboard_core::{AiRule, Board, Kind, NewPin, PinPatch, Store};
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -67,6 +67,9 @@ enum Cmd {
         /// red, blue, green, yellow, purple, grey (empty: none)
         #[arg(long)]
         color: Option<String>,
+        /// What AI assistants may do with it: open, read-only, hidden (folders pass it on)
+        #[arg(long)]
+        ai: Option<String>,
     },
     /// Draw a line between two pins
     Connect {
@@ -97,6 +100,8 @@ enum BoardCmd {
     Rm { board: String },
     /// Make this the board `pin` uses without -b
     Default { board: String },
+    /// Share a board with AI assistants (the MCP server), or stop sharing it: on / off
+    Share { board: String, on_off: String },
 }
 
 #[derive(clap::Args)]
@@ -219,7 +224,8 @@ fn run(cli: Cli) -> Result<(), String> {
             } else {
                 for b in list {
                     let tray = if b.inbox > 0 { format!(", {} waiting from Claude", b.inbox) } else { String::new() };
-                    println!("{} {:<24} {} pins{tray}   ({})", if b.default { "*" } else { " " }, b.name, b.pins, b.id);
+                    let ai = if b.ai_share { ", shared with AI" } else { "" };
+                    println!("{} {:<24} {} pins{tray}{ai}   ({})", if b.default { "*" } else { " " }, b.name, b.pins, b.id);
                 }
             }
         }
@@ -243,6 +249,21 @@ fn run(cli: Cli) -> Result<(), String> {
                 s.set_default(&id).map_err(|e| e.to_string())?;
                 println!("Default board: {id}");
             }
+            BoardCmd::Share { board, on_off } => {
+                let share = match on_off.to_lowercase().as_str() {
+                    "on" | "yes" | "true" | "1" => true,
+                    "off" | "no" | "false" | "0" => false,
+                    other => return Err(format!("say on or off, not '{other}'")),
+                };
+                let id = s.resolve(Some(&board)).map_err(|e| e.to_string())?;
+                let (b, _) = s
+                    .update(&id, |b| {
+                        b.ai_share = share;
+                        Ok(())
+                    })
+                    .map_err(|e| e.to_string())?;
+                println!("{} is {} AI assistants", b.name, if share { "shared with" } else { "no longer shared with" });
+            }
         },
         Cmd::Ls { tree } => {
             let b = s.load(&board()?).map_err(|e| e.to_string())?;
@@ -250,7 +271,7 @@ fn run(cli: Cli) -> Result<(), String> {
                 println!("{}", serde_json::to_string_pretty(&b).unwrap_or_default());
                 return Ok(());
             }
-            println!("{} ({} pins, {} lines)", b.name, b.pins.len(), b.edges.len());
+            println!("{} ({} pins, {} lines{})", b.name, b.pins.len(), b.edges.len(), if b.ai_share { ", shared with AI" } else { ", not shared with AI" });
             let line = |p: &pinboard_core::Pin, indent: usize| {
                 let extra = p.url.as_deref().or(p.path.as_deref()).map(|u| format!("  {u}")).unwrap_or_default();
                 let state = match (p.kind, p.folded, p.inbox) {
@@ -258,7 +279,12 @@ fn run(cli: Cli) -> Result<(), String> {
                     (_, _, true) => " [from Claude, not placed yet]",
                     _ => "",
                 };
-                println!("{}{:<5} {:<6} {}{state}{extra}", "  ".repeat(indent), p.id, p.kind.name(), p.label());
+                let ai = match p.ai {
+                    AiRule::Open => "",
+                    AiRule::ReadOnly => " [read-only for AI]",
+                    AiRule::Hidden => " [hidden from AI]",
+                };
+                println!("{}{:<5} {:<6} {}{state}{ai}{extra}", "  ".repeat(indent), p.id, p.kind.name(), p.label());
             };
             if tree {
                 fn walk(b: &Board, parent: Option<&str>, depth: usize, line: &dyn Fn(&pinboard_core::Pin, usize)) {
@@ -349,7 +375,8 @@ fn run(cli: Cli) -> Result<(), String> {
             })?;
             print_pin(json, &b, &id, "Moved");
         }
-        Cmd::Edit { pin, title, text, url, path, color } => {
+        Cmd::Edit { pin, title, text, url, path, color, ai } => {
+            let ai = ai.as_deref().map(AiRule::parse).transpose().map_err(|e| e.to_string())?;
             let path = match path {
                 Some(p) if !p.is_empty() => Some(abs(&p)?),
                 p => p,
@@ -367,6 +394,9 @@ fn run(cli: Cli) -> Result<(), String> {
                         ..Default::default()
                     },
                 )?;
+                if let Some(rule) = ai {
+                    b.set_ai(&id, rule)?;
+                }
                 Ok(id)
             })?;
             print_pin(json, &b, &id, "Changed");

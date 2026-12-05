@@ -83,13 +83,14 @@ function addPin(b: Board, n: NewPin): Pin {
 export const mockEvents = new EventTarget();
 const mockSettings = { video: { transcode: false, when: "button", cache_dir: "", keep_days: 30, max_mb: 2048, ffmpeg: "" } };
 const converted = new Set<string>();
+let mockLocation: string | null = null;
 
 export async function mock(cmd: string, a: Record<string, any>): Promise<unknown> {
   await new Promise((r) => setTimeout(r, 5));
   switch (cmd) {
     case "list_boards":
       board("project-ideas");
-      return boards.map((b) => ({ id: b.id, name: b.name, pins: b.pins.filter((p) => !p.inbox).length, inbox: b.pins.filter((p) => p.inbox).length, updated: b.updated, default: b.id === "project-ideas" }));
+      return boards.map((b) => ({ id: b.id, name: b.name, pins: b.pins.filter((p) => !p.inbox).length, inbox: b.pins.filter((p) => p.inbox).length, updated: b.updated, default: b.id === "project-ideas", ai_share: !!b.ai_share }));
     case "open_board": {
       board("project-ideas");
       const b = boards.find((x) => x.id === a.board || x.name === a.board) ?? boards[0];
@@ -159,6 +160,28 @@ export async function mock(cmd: string, a: Record<string, any>): Promise<unknown
       for (const e of r.edges) if (!b.edges.some((x) => x.id === e.id)) b.edges.push(e);
       return save(b);
     }
+    case "set_board_ai": {
+      const b = board(a.board);
+      if (a.share) b.ai_share = true;
+      else delete b.ai_share;
+      return save(b);
+    }
+    case "set_ai": {
+      const b = board(a.board);
+      for (const id of a.ids as string[]) {
+        const p = b.pins.find((x) => x.id === id);
+        if (!p) continue;
+        if (a.rule === "open") delete p.ai;
+        else p.ai = a.rule;
+        p.updated = now();
+      }
+      return save(b);
+    }
+    case "get_location":
+      return { current: mockLocation ?? "~/.local/share/pinboard", chosen: mockLocation, system: "~/.local/share/pinboard", env: false };
+    case "set_location":
+      mockLocation = a.dir;
+      return null;
     case "get_settings":
       return structuredClone(mockSettings);
     case "set_settings":

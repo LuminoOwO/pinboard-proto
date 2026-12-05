@@ -14,7 +14,7 @@ mod video;
 mod watch;
 
 use base64::Engine;
-use pinboard_core::{Board, BoardSummary, Edge, Kind, NewPin, Pin, PinPatch, Store};
+use pinboard_core::{AiRule, Board, BoardSummary, Edge, Kind, NewPin, Pin, PinPatch, Store};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use tauri::{Emitter, Manager, State};
@@ -339,6 +339,95 @@ fn engine() -> &'static str {
     }
 }
 
+/// Shares a board with AI assistants (the MCP server) or stops sharing it. Only the app and `pin` do this.
+#[tauri::command]
+fn set_board_ai(app: State<App>, board: String, share: bool) -> Res<Change> {
+    change(&app, &board, |b| {
+        b.ai_share = share;
+        Ok(None)
+    })
+}
+
+/// What AI may do with these pins: "open", "read_only" or "hidden" (folders pass it on).
+#[tauri::command]
+fn set_ai(app: State<App>, board: String, ids: Vec<String>, rule: String) -> Res<Change> {
+    let rule = AiRule::parse(&rule).map_err(e)?;
+    change(&app, &board, |b| {
+        for id in &ids {
+            b.set_ai(id, rule)?;
+        }
+        Ok(None)
+    })
+}
+
+#[derive(Serialize)]
+struct Location {
+    /// The folder in use now.
+    current: String,
+    /// The folder chosen in the app, if any.
+    chosen: Option<String>,
+    /// The system default.
+    system: String,
+    /// `$PINBOARD_DIR` is set and wins over the choice.
+    env: bool,
+}
+
+#[tauri::command]
+fn get_location(app: State<App>) -> Location {
+    Location {
+        current: app.store.root().display().to_string(),
+        chosen: Store::chosen_location().map(|p| p.display().to_string()),
+        system: Store::system_root().map(|p| p.display().to_string()).unwrap_or_default(),
+        env: std::env::var_os("PINBOARD_DIR").is_some_and(|d| !d.is_empty()),
+    }
+}
+
+/// Copies `from` into `to`, leaving files that already exist there alone.
+fn copy_missing(from: &Path, to: &Path) -> std::io::Result<()> {
+    if from.is_dir() {
+        std::fs::create_dir_all(to)?;
+        for entry in std::fs::read_dir(from)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            if name.to_string_lossy().starts_with(".lock") {
+                continue;
+            }
+            copy_missing(&entry.path(), &to.join(name))?;
+        }
+    } else if from.is_file() && !to.exists() {
+        std::fs::copy(from, to)?;
+    }
+    Ok(())
+}
+
+/// Chooses the board folder for the app, `pin` and the MCP server (None: the system default),
+/// optionally copying the current boards there, then restarts the app.
+#[tauri::command]
+fn set_location(handle: tauri::AppHandle, app: State<App>, dir: Option<String>, copy: bool) -> Res<()> {
+    let target = match dir.as_deref().map(str::trim).filter(|d| !d.is_empty()) {
+        Some(d) => {
+            let p = PathBuf::from(d);
+            if !p.is_absolute() {
+                return Err("Please give a full path (starting with / or a drive letter).".into());
+            }
+            Some(p)
+        }
+        None => None,
+    };
+    let new_root = match &target {
+        Some(p) => p.clone(),
+        None => Store::system_root().map_err(e)?,
+    };
+    if copy && new_root != app.store.root() {
+        let old = app.store.root().to_path_buf();
+        for part in ["boards", "trash", "config.json"] {
+            copy_missing(&old.join(part), &new_root.join(part)).map_err(|x| format!("copying {part}: {x}"))?;
+        }
+    }
+    Store::set_location(target.as_deref()).map_err(e)?;
+    handle.restart()
+}
+
 #[tauri::command]
 fn get_settings(app: State<App>) -> video::Settings {
     app.video.settings()
@@ -628,6 +717,10 @@ pub fn run() {
             restore,
             put_back,
             get_settings,
+            set_board_ai,
+            set_ai,
+            get_location,
+            set_location,
             set_settings,
             video_info,
             video_cached,

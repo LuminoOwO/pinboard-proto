@@ -8,9 +8,9 @@ const size = (b: number) => (b >= 1024 ** 3 ? `${(b / 1024 ** 3).toFixed(1)} GB`
 
 export async function openSettings(onSaved: (s: Settings) => void) {
   document.getElementById("settings")?.remove();
-  let s: Settings, info: CacheInfo;
+  let s: Settings, info: CacheInfo, loc: Awaited<ReturnType<typeof api.getLocation>>;
   try {
-    [s, info] = await Promise.all([api.getSettings(), api.videoInfo()]);
+    [s, info, loc] = await Promise.all([api.getSettings(), api.videoInfo(), api.getLocation()]);
   } catch (e) {
     return toast(String(e), "error");
   }
@@ -23,6 +23,18 @@ export async function openSettings(onSaved: (s: Settings) => void) {
     <div class="title-bar"><div class="title-bar-text">Settings</div>
       <div class="title-bar-controls"><button aria-label="Close" data-x></button></div></div>
     <div class="window-body has-space">
+      <fieldset>
+        <legend>Board folder</legend>
+        <p class="set-hint">Where your boards are saved: one <code>board.json</code> per board plus its pictures. The app,
+          the <code>pin</code> command and the MCP server for AI assistants all use this folder.</p>
+        <p class="set-cur">Now: <code>${esc(loc.current)}</code>${loc.chosen ? "" : " (the default)"}</p>
+        ${loc.env
+          ? `<p class="set-ff missing">The PINBOARD_DIR environment variable is set, so it decides the folder and this setting is ignored.</p>`
+          : `<div class="field-row-stacked"><label for="s-loc">Use this folder instead</label>
+              <input id="s-loc" value="${esc(loc.chosen ?? "")}" placeholder="${esc(loc.system)}"/></div>
+            <div class="field-row"><input type="checkbox" id="s-loc-copy" checked/><label for="s-loc-copy">Copy my boards there (boards already there are kept)</label></div>
+            <div class="set-cache"><span>Pinboard restarts to switch folders.</span><button id="s-loc-set">Switch folder</button>${loc.chosen ? `<button id="s-loc-reset">Back to the default</button>` : ""}</div>`}
+      </fieldset>
       <fieldset>
         <legend>Videos that can't play here</legend>
         <p class="set-hint">Many .mp4 files use codecs (H.264, AAC) the Linux app can't play. Pinboard can convert
@@ -81,6 +93,18 @@ export async function openSettings(onSaved: (s: Settings) => void) {
     shade.remove();
     win.remove();
   };
+  const switchTo = async (dir: string | null) => {
+    if (dir !== null && !dir.trim()) return toast("Type the folder to use first", "error");
+    const copy = win.querySelector<HTMLInputElement>("#s-loc-copy")?.checked ?? false;
+    try {
+      toast("Switching folders, Pinboard restarts…");
+      await api.setLocation(dir === null ? null : dir.trim(), copy);
+    } catch (e) {
+      toast(String(e), "error");
+    }
+  };
+  win.querySelector("#s-loc-set")?.addEventListener("click", () => switchTo(win.querySelector<HTMLInputElement>("#s-loc")!.value));
+  win.querySelector("#s-loc-reset")?.addEventListener("click", () => switchTo(null));
   const save = async () => {
     const amount = Math.max(0, Number($<HTMLInputElement>("s-size").value) || 0);
     const next: Settings = {

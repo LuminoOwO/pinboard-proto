@@ -19,6 +19,8 @@ pub struct BoardSummary {
     pub inbox: usize,
     pub updated: u64,
     pub default: bool,
+    /// Shared with AI assistants (the MCP server).
+    pub ai_share: bool,
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -56,14 +58,54 @@ pub fn slug(name: &str) -> String {
 }
 
 impl Store {
-    /// `$PINBOARD_DIR`, else `<system data folder>/pinboard`.
+    /// `$PINBOARD_DIR`, else the folder chosen in the app (`location_file`), else
+    /// `<system data folder>/pinboard`. The app, `pin` and the MCP server all use this.
     pub fn default_root() -> Result<PathBuf> {
         if let Some(d) = std::env::var_os("PINBOARD_DIR").filter(|d| !d.is_empty()) {
             return Ok(PathBuf::from(d));
         }
+        if let Some(d) = Store::chosen_location() {
+            return Ok(d);
+        }
+        Store::system_root()
+    }
+
+    /// `<system data folder>/pinboard`, where boards live unless another folder was chosen.
+    pub fn system_root() -> Result<PathBuf> {
         dirs::data_dir()
             .map(|d| d.join("pinboard"))
             .ok_or_else(|| Error("no data folder on this system; set PINBOARD_DIR".into()))
+    }
+
+    /// `<config folder>/pinboard/location`: one line, the board folder chosen in the app.
+    pub fn location_file() -> Option<PathBuf> {
+        dirs::config_dir().map(|d| d.join("pinboard").join("location"))
+    }
+
+    /// The board folder chosen in the app, if any.
+    pub fn chosen_location() -> Option<PathBuf> {
+        let text = fs::read_to_string(Store::location_file()?).ok()?;
+        let line = text.lines().next()?.trim();
+        (!line.is_empty()).then(|| PathBuf::from(line))
+    }
+
+    /// Chooses the board folder for the app, `pin` and the MCP server (`None`: back to the system default).
+    pub fn set_location(dir: Option<&Path>) -> Result<()> {
+        let file = Store::location_file().ok_or_else(|| Error("no config folder on this system".into()))?;
+        match dir {
+            Some(d) => {
+                if !d.is_absolute() {
+                    return err("the board folder must be an absolute path");
+                }
+                fs::create_dir_all(d)?;
+                write_atomic(&file, format!("{}\n", d.display()).as_bytes())
+            }
+            None => match fs::remove_file(&file) {
+                Ok(()) => Ok(()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(e) => Err(e.into()),
+            },
+        }
     }
 
     pub fn open_default() -> Result<Store> {
@@ -124,6 +166,7 @@ impl Store {
                     pins: b.pins.iter().filter(|p| !p.inbox).count(),
                     inbox: b.pins.iter().filter(|p| p.inbox).count(),
                     updated: b.updated,
+                    ai_share: b.ai_share,
                 });
             }
         }
