@@ -90,6 +90,12 @@ claude mcp add --scope user pinboard -- pinboard-mcp
 Use the full path (e.g. `/usr/bin/pinboard-mcp`, `~/.local/bin/pinboard-mcp`,
 or `C:\\...\\pinboard-mcp.exe`) if it isn't on your `PATH`.
 
+## On your own server
+
+`pinboard-server` keeps the boards on an always-on machine (in a Podman/Docker container) and
+serves them as a web page; syncing the apps with it is in progress (#12). See
+[docs/server.md](docs/server.md).
+
 ## Where boards live
 
 One folder per board, plain JSON plus a folder of pictures, shared by the app,

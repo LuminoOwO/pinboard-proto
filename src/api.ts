@@ -1,5 +1,5 @@
-// Talks to the Rust side (src-tauri/src/lib.rs). Outside Tauri (a plain browser,
-// `npm run dev` for layout work) it uses an in-memory board instead.
+// Talks to the Rust side (src-tauri/src/lib.rs). As the web page of pinboard-server it talks to
+// the server's API instead; in a plain browser (`npm run dev` for layout work) to an in-memory board.
 
 import type { AiRule, Board, BoardSummary, Change, Edge, NewPin, Pin, PinPatch, Removed } from "./types";
 import { mock, mockEvents } from "./mock";
@@ -26,12 +26,83 @@ export interface CacheInfo {
 
 export const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
+/** Running as the web page of pinboard-server (found out by init()), and whether we're logged in. */
+export let onServer = false;
+export let serverLogin = false;
+export let serverDevice = "";
+
 async function call<T>(cmd: string, args: Record<string, unknown> = {}): Promise<T> {
   if (inTauri) {
     const { invoke } = await import("@tauri-apps/api/core");
     return invoke<T>(cmd, args);
   }
+  if (onServer) return serverCall(cmd, args) as Promise<T>;
   return mock(cmd, args) as Promise<T>;
+}
+
+async function serverFetch(path: string, init: RequestInit = {}): Promise<Response> {
+  const r = await fetch(path, { credentials: "same-origin", ...init, headers: { "Content-Type": "application/json", ...(init.headers ?? {}) } });
+  if (r.status === 401) {
+    serverLogin = false;
+    window.dispatchEvent(new Event("pb-login"));
+    throw "Please log in again";
+  }
+  if (!r.ok) throw (await r.json().catch(() => ({ error: r.statusText }))).error ?? r.statusText;
+  return r;
+}
+
+/** The commands on the server; the ones that need this computer answer here. */
+async function serverCall(cmd: string, args: Record<string, unknown>): Promise<unknown> {
+  const desktopOnly = (what: string) => Promise.reject(`${what} only works in the desktop app`);
+  switch (cmd) {
+    case "get_settings":
+      return { video: { transcode: false, when: "button", cache_dir: "", keep_days: 30, max_mb: 2048, ffmpeg: "" } };
+    case "set_settings":
+      return null;
+    case "video_info":
+      return { ffmpeg: null, cache_dir: "", default_cache_dir: "", files: 0, bytes: 0 };
+    case "video_cached":
+      return false;
+    case "video_convert":
+      return desktopOnly("Converting videos");
+    case "video_cache_clear":
+      return 0;
+    case "video_cache_open":
+    case "reveal_pin":
+    case "set_location":
+      return desktopOnly("That");
+    case "get_location":
+      return { current: "on the server", chosen: null, system: "", env: true };
+    case "app_info":
+      return { data_dir: "server", version: "", engine: "web" };
+    case "open_pin": {
+      // Links open in a new tab; files and folders live on some computer, not here.
+      const r = await serverFetch(`/api/boards/${encodeURIComponent(String(args.board))}`);
+      const b = (await r.json()) as Board;
+      const p = b.pins.find((x) => x.id === args.id);
+      if (p?.url) {
+        window.open(p.url, "_blank", "noopener");
+        return null;
+      }
+      return desktopOnly("Opening files and folders");
+    }
+  }
+  const r = await serverFetch(`/api/cmd/${cmd}`, { method: "POST", body: JSON.stringify(args) });
+  return r.json();
+}
+
+/** Logs in to pinboard-server with a device token (sets a cookie). */
+export async function serverLoginWith(token: string): Promise<void> {
+  const r = await fetch("/api/login", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token }) });
+  const v = await r.json().catch(() => ({}));
+  if (!r.ok) throw v.error ?? "Couldn't log in";
+  serverLogin = true;
+  serverDevice = v.device ?? "";
+}
+
+export async function serverLogout(): Promise<void> {
+  await fetch("/api/logout", { method: "POST", credentials: "same-origin" }).catch(() => {});
+  serverLogin = false;
 }
 
 export const api = {
@@ -81,7 +152,7 @@ export const api = {
 
 /** URL of a picture in a board's assets folder. */
 export async function assetUrl(board: string, file: string): Promise<string> {
-  if (!inTauri) return mockAssetUrl(file);
+  if (onServer || !inTauri) return assetUrlNow(board, file);
   const { convertFileSrc } = await import("@tauri-apps/api/core");
   return convertFileSrc(`${board}/${file}`, "pinasset");
 }
@@ -89,6 +160,7 @@ export async function assetUrl(board: string, file: string): Promise<string> {
 let convert: ((p: string, proto: string) => string) | null = null;
 /** Same as assetUrl, without waiting (after init()). */
 export function assetUrlNow(board: string, file: string): string {
+  if (onServer) return `/api/boards/${encodeURIComponent(board)}/assets/${encodeURIComponent(file)}`;
   if (!inTauri) return mockAssetUrl(file);
   return convert ? convert(`${board}/${file}`, "pinasset") : "";
 }
@@ -97,12 +169,14 @@ export function assetUrlNow(board: string, file: string): string {
  * `transcoded`: the WebM copy ffmpeg made of it. */
 export function pinFileUrl(board: string, id: string, transcoded = false): string {
   const q = transcoded ? "?transcoded" : "";
+  if (onServer) return "data:,"; // the file is on some computer, not on the server
   if (!inTauri) return `/mock-media/${encodeURIComponent(id)}${q}`; // browser preview: tests serve a sample here
   return convert ? convert(`${board}/${id}`, "pinfile") + q : "";
 }
 
 /** ffmpeg's progress while converting a video (done: 0..1). */
 export async function onVideoProgress(f: (p: { board: string; id: string; done: number }) => void): Promise<void> {
+  if (onServer) return;
   if (!inTauri) {
     mockEvents.addEventListener("video-progress", (e) => f((e as CustomEvent).detail));
     return;
@@ -122,13 +196,54 @@ function mockAssetUrl(file: string): string {
 }
 
 export async function init(): Promise<void> {
-  if (!inTauri) return;
+  if (!inTauri) {
+    // Served by pinboard-server? (Its /api/ping says so; the dev server has no such route.)
+    try {
+      const r = await fetch("/api/ping", { cache: "no-store", credentials: "same-origin", signal: AbortSignal.timeout(3000) });
+      const v = r.ok ? await r.json() : null;
+      if (v?.app === "pinboard-server") {
+        onServer = true;
+        serverLogin = !!v.login;
+        serverDevice = v.device ?? "";
+      }
+    } catch {}
+    return;
+  }
   const core = await import("@tauri-apps/api/core");
   convert = core.convertFileSrc;
 }
 
 /** Board changed on disk (CLI, Claude, the app). */
 export async function onBoardChanged(f: (id: string) => void, onList: () => void): Promise<void> {
+  if (onServer) {
+    // Changes from other devices, Claude and other tabs: a long poll that answers as soon as
+    // something changes (or after 25 s with nothing).
+    (async () => {
+      let since: number | null = null;
+      for (;;) {
+        try {
+          const r = await fetch(since === null ? "/api/changes" : `/api/changes?since=${since}`, { credentials: "same-origin", cache: "no-store" });
+          if (r.status === 401) {
+            window.dispatchEvent(new Event("pb-login"));
+            return;
+          }
+          const v = await r.json();
+          if (v.reset && since !== null) {
+            onList();
+            window.dispatchEvent(new Event("pb-reload"));
+          }
+          for (const e of v.events ?? []) {
+            if (e.type === "board") f(e.id);
+            else if (e.type === "boards") onList();
+          }
+          since = v.seq;
+        } catch {
+          await new Promise((res) => setTimeout(res, 3000));
+        }
+      }
+    })();
+    return;
+  }
   if (!inTauri) return;
   const { listen } = await import("@tauri-apps/api/event");
   await listen<string>("board-changed", (e) => f(e.payload));

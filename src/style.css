@@ -379,6 +379,14 @@ html[data-strings="hidden"] #strings, html[data-strings="hidden"] #tags, html[da
 #settings .set-cache span { flex: 1 1 200px; opacity: 0.8; word-break: break-all; }
 :root[data-theme="dark"] #settings select, :root[data-theme="dark"] #settings input[type="number"] { background-color: #1d2228; color: #e6edf5; }
 
+/* Logging in to pinboard-server */
+.login-shade { background: rgba(0, 0, 0, 0.35); }
+#login code { font-size: 11px; }
+#login .login-err { color: #b3261e; min-height: 1em; margin: 6px 0 0; }
+:root[data-theme="dark"] #login .login-err { color: #ff9a8f; }
+/* On the server there is no "From this computer" stuff. */
+.on-server #b-path { display: none; }
+
 /* Picture viewer */
 #viewer { position: fixed; inset: 0; z-index: 100005; background: rgba(8, 10, 14, 0.92); display: flex; flex-direction: column; }
 #viewer .v-stage { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; overflow: hidden; touch-action: none; cursor: zoom-out; padding: 16px 16px 70px; }

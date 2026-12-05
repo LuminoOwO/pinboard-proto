@@ -13,9 +13,8 @@ mod video;
 #[cfg(desktop)]
 mod watch;
 
-use base64::Engine;
-use pinboard_core::{AiRule, Board, BoardSummary, Edge, Kind, NewPin, Pin, PinPatch, Store};
-use serde::{Deserialize, Serialize};
+use pinboard_core::{Board, BoardSummary, Edge, Kind, NewPin, Pin, PinPatch, Store};
+use serde::Serialize;
 use std::path::{Path, PathBuf};
 use tauri::{Emitter, Manager, State};
 use tauri_plugin_opener::OpenerExt;
@@ -31,19 +30,8 @@ fn e(err: pinboard_core::Error) -> String {
     err.to_string()
 }
 
-/// What every change returns: the whole board after it, and the pin it made or changed.
-#[derive(Serialize)]
-struct Change {
-    board: Board,
-    pin: Option<Pin>,
-}
-
-#[derive(Deserialize)]
-struct Move {
-    id: String,
-    x: f64,
-    y: f64,
-}
+// Board operations live in pinboard_core::ops (shared with pinboard-server); these are the Tauri doors to them.
+use pinboard_core::ops::{self, Change, Move, RemoveResult, Removed};
 
 #[tauri::command]
 fn list_boards(app: State<App>) -> Res<Vec<BoardSummary>> {
@@ -53,11 +41,7 @@ fn list_boards(app: State<App>) -> Res<Vec<BoardSummary>> {
 /// Opens a board by id or name; none: the default (made on first start).
 #[tauri::command]
 fn open_board(app: State<App>, board: Option<String>) -> Res<Board> {
-    let id = match app.store.resolve(board.as_deref()) {
-        Ok(id) => id,
-        Err(_) => app.store.resolve(None).map_err(e)?,
-    };
-    app.store.load(&id).map_err(e)
+    ops::open_board(&app.store, board.as_deref()).map_err(e)
 }
 
 #[tauri::command]
@@ -80,189 +64,73 @@ fn set_default_board(app: State<App>, board: String) -> Res<()> {
     app.store.set_default(&board).map_err(e)
 }
 
-fn change(app: &App, board: &str, f: impl FnOnce(&mut Board) -> pinboard_core::Result<Option<String>>) -> Res<Change> {
-    let (board, id) = app.store.update(board, f).map_err(e)?;
-    let pin = id.and_then(|i| board.pin(&i).cloned());
-    Ok(Change { board, pin })
-}
-
 #[tauri::command]
 fn add_pin(app: State<App>, board: String, pin: NewPin) -> Res<Change> {
-    let mut pin = pin;
-    pin.by = Some("app".into());
-    pin.inbox = false;
-    change(&app, &board, |b| Ok(Some(b.add_pin(pin)?.id)))
+    ops::add_pin(&app.store, &board, pin, "app").map_err(e)
 }
 
 #[tauri::command]
 fn update_pin(app: State<App>, board: String, id: String, patch: PinPatch) -> Res<Change> {
-    change(&app, &board, |b| Ok(Some(b.update_pin(&id, patch)?.id)))
+    ops::update_pin(&app.store, &board, &id, patch).map_err(e)
 }
 
 /// Moves several pins at once (a drag). Folders take their pins along.
 #[tauri::command]
 fn move_pins(app: State<App>, board: String, moves: Vec<Move>) -> Res<Change> {
-    change(&app, &board, |b| {
-        for m in &moves {
-            b.move_pin(&m.id, m.x, m.y)?;
-        }
-        Ok(None)
-    })
+    ops::move_pins(&app.store, &board, &moves).map_err(e)
 }
 
 #[tauri::command]
 fn set_parent(app: State<App>, board: String, id: String, folder: Option<String>) -> Res<Change> {
-    change(&app, &board, |b| Ok(Some(b.set_parent(&id, folder.as_deref())?.id)))
-}
-
-/// What a delete took away, for undo.
-#[derive(Serialize, Deserialize)]
-struct Removed {
-    pins: Vec<Pin>,
-    edges: Vec<Edge>,
-}
-
-#[derive(Serialize)]
-struct RemoveResult {
-    board: Board,
-    removed: Removed,
+    ops::set_parent(&app.store, &board, &id, folder.as_deref()).map_err(e)
 }
 
 #[tauri::command]
 fn remove_pins(app: State<App>, board: String, ids: Vec<String>) -> Res<RemoveResult> {
-    let (board, removed) = app
-        .store
-        .update(&board, |b| {
-            let mut gone = Removed { pins: vec![], edges: vec![] };
-            for id in &ids {
-                if b.pin(id).is_none() {
-                    continue;
-                }
-                gone.edges.extend(b.edges.iter().filter(|x| &x.from == id || &x.to == id).cloned());
-                let kids: Vec<String> = b.pins.iter().filter(|p| p.parent.as_deref() == Some(id)).map(|p| p.id.clone()).collect();
-                let p = b.remove_pin(id)?;
-                // Remember the folder's pins as they were, so undo puts them back inside.
-                for k in kids {
-                    if let Some(kp) = b.pin(&k) {
-                        let mut kp = kp.clone();
-                        kp.parent = Some(p.id.clone());
-                        gone.pins.push(kp);
-                    }
-                }
-                gone.pins.push(p);
-            }
-            gone.edges.sort_by(|a, b| a.id.cmp(&b.id));
-            gone.edges.dedup_by(|a, b| a.id == b.id);
-            Ok(gone)
-        })
-        .map_err(e)?;
-    Ok(RemoveResult { board, removed })
+    ops::remove_pins(&app.store, &board, &ids).map_err(e)
 }
 
-/// Undo for remove_pins: puts the pins and lines back as they were.
+/// Undo / redo: puts the pins and lines back as they were.
 #[tauri::command]
 fn put_back(app: State<App>, board: String, pins: Vec<Pin>, drop_pins: Vec<String>, edges: Vec<Edge>, drop_edges: Vec<String>) -> Res<Change> {
-    change(&app, &board, |b| {
-        b.put_back(pins, &drop_pins, edges, &drop_edges);
-        Ok(None)
-    })
+    ops::put_back(&app.store, &board, pins, &drop_pins, edges, &drop_edges).map_err(e)
 }
 
 #[tauri::command]
 fn restore(app: State<App>, board: String, removed: Removed) -> Res<Change> {
-    change(&app, &board, |b| {
-        for p in removed.pins {
-            b.pins.retain(|x| x.id != p.id);
-            b.pins.push(p);
-        }
-        for ed in removed.edges {
-            if !b.edges.iter().any(|x| x.id == ed.id) {
-                b.edges.push(ed);
-            }
-        }
-        b.repair();
-        Ok(None)
-    })
+    ops::restore(&app.store, &board, removed).map_err(e)
 }
 
 #[tauri::command]
 fn connect(app: State<App>, board: String, from: String, to: String, label: Option<String>) -> Res<Change> {
-    change(&app, &board, |b| {
-        b.connect(&from, &to, label)?;
-        Ok(None)
-    })
+    ops::connect(&app.store, &board, &from, &to, label).map_err(e)
 }
 
 #[tauri::command]
 fn disconnect(app: State<App>, board: String, edge: String) -> Res<Change> {
-    change(&app, &board, |b| {
-        b.disconnect(&edge, None)?;
-        Ok(None)
-    })
+    ops::disconnect(&app.store, &board, &edge).map_err(e)
 }
 
 #[tauri::command]
 fn fold(app: State<App>, board: String, id: String, folded: bool) -> Res<Change> {
-    change(&app, &board, |b| Ok(Some(b.set_folded(&id, folded)?.id)))
+    ops::fold(&app.store, &board, &id, folded).map_err(e)
 }
 
 #[tauri::command]
 fn make_folder(app: State<App>, board: String, name: String, ids: Vec<String>, x: Option<f64>, y: Option<f64>) -> Res<Change> {
-    change(&app, &board, |b| {
-        if ids.is_empty() {
-            let f = b.add_pin(NewPin { kind: Some(Kind::Folder), title: name, x, y, by: Some("app".into()), ..Default::default() })?;
-            return Ok(Some(f.id));
-        }
-        Ok(Some(b.make_folder(&name, &ids, Some("app".into()))?.id))
-    })
+    ops::make_folder(&app.store, &board, &name, &ids, x, y, "app").map_err(e)
 }
 
 /// A pasted or picked picture (base64) becomes an image pin.
 #[tauri::command]
 fn import_image(app: State<App>, board: String, name: String, data: String, x: Option<f64>, y: Option<f64>, parent: Option<String>) -> Res<Change> {
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(data.split_once(',').map(|(_, d)| d).unwrap_or(&data))
-        .map_err(|err| format!("picture data: {err}"))?;
-    let asset = app.store.import_asset(&board, &name, &bytes).map_err(e)?;
-    change(&app, &board, |b| {
-        Ok(Some(b.add_pin(NewPin { kind: Some(Kind::Image), asset: Some(asset), x, y, parent, by: Some("app".into()), ..Default::default() })?.id))
-    })
-}
-
-fn is_picture(path: &Path) -> bool {
-    matches!(
-        path.extension().map(|x| x.to_string_lossy().to_lowercase()).as_deref(),
-        Some("png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "bmp")
-    )
+    ops::import_image(&app.store, &board, &name, &data, x, y, parent, "app").map_err(e)
 }
 
 /// Files and folders dropped on the window (or typed in): pictures are copied in, the rest pinned by path.
 #[tauri::command]
 fn add_paths(app: State<App>, board: String, paths: Vec<String>, x: f64, y: f64, parent: Option<String>) -> Res<Change> {
-    let mut news = Vec::new();
-    for (i, p) in paths.iter().enumerate() {
-        let path = PathBuf::from(p.trim());
-        if !path.exists() {
-            return Err(format!("{} doesn't exist", path.display()));
-        }
-        let (dx, dy) = (x + (i % 4) as f64 * 280.0, y + (i / 4) as f64 * 240.0);
-        let base = NewPin { x: Some(dx), y: Some(dy), parent: parent.clone(), by: Some("app".into()), ..Default::default() };
-        if path.is_dir() {
-            news.push(NewPin { kind: Some(Kind::Dir), path: Some(path.to_string_lossy().into()), ..base });
-        } else if is_picture(&path) {
-            let asset = app.store.import_asset_file(&board, &path).map_err(e)?;
-            news.push(NewPin { kind: Some(Kind::Image), asset: Some(asset), ..base });
-        } else {
-            news.push(NewPin { kind: Some(Kind::File), path: Some(path.to_string_lossy().into()), ..base });
-        }
-    }
-    change(&app, &board, |b| {
-        let mut last = None;
-        for n in news {
-            last = Some(b.add_pin(n)?.id);
-        }
-        Ok(last)
-    })
+    ops::add_paths(&app.store, &board, &paths, x, y, parent, "app").map_err(e)
 }
 
 /// Opens a link in the browser, a file in its app, a folder in the file manager, a picture in the viewer.
@@ -342,22 +210,13 @@ fn engine() -> &'static str {
 /// Shares a board with AI assistants (the MCP server) or stops sharing it. Only the app and `pin` do this.
 #[tauri::command]
 fn set_board_ai(app: State<App>, board: String, share: bool) -> Res<Change> {
-    change(&app, &board, |b| {
-        b.set_ai_share(share);
-        Ok(None)
-    })
+    ops::set_board_ai(&app.store, &board, share).map_err(e)
 }
 
 /// What AI may do with these pins: "open", "read_only" or "hidden" (folders pass it on).
 #[tauri::command]
 fn set_ai(app: State<App>, board: String, ids: Vec<String>, rule: String) -> Res<Change> {
-    let rule = AiRule::parse(&rule).map_err(e)?;
-    change(&app, &board, |b| {
-        for id in &ids {
-            b.set_ai(id, rule)?;
-        }
-        Ok(None)
-    })
+    ops::set_ai(&app.store, &board, &ids, &rule).map_err(e)
 }
 
 #[derive(Serialize)]

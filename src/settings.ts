@@ -1,13 +1,48 @@
 // The Settings window (per computer). For now: converting videos the app can't play with ffmpeg,
 // and the cache of those conversions.
 
-import { api, type CacheInfo, type Settings } from "./api";
+import { api, onServer, serverDevice, serverLogout, type CacheInfo, type Settings } from "./api";
 import { esc, h, toast } from "./ui";
 
 const size = (b: number) => (b >= 1024 ** 3 ? `${(b / 1024 ** 3).toFixed(1)} GB` : `${Math.round(b / 1024 ** 2)} MB`);
 
+/** As the web page of pinboard-server: who is logged in, and logging out. */
+function serverSettings() {
+  const shade = h("div", { class: "shade" });
+  const win = h("div", { id: "settings", class: "window active pb-dialog", role: "dialog", "aria-label": "Settings" });
+  win.innerHTML = `
+    <div class="title-bar"><div class="title-bar-text">Settings</div>
+      <div class="title-bar-controls"><button aria-label="Close" data-x></button></div></div>
+    <div class="window-body has-space">
+      <fieldset>
+        <legend>Pinboard on your server</legend>
+        <p>This browser is logged in${serverDevice ? ` with the token <b>${esc(serverDevice)}</b>` : ""}. Your boards are kept on the
+          server and sync with your devices.</p>
+        <p class="set-hint">The board folder and video conversion are set in the desktop app.</p>
+        <div class="set-cache"><span></span><button id="s-logout">Log out</button></div>
+      </fieldset>
+      <section class="dlg-buttons"><button class="default" data-x>Close</button></section>
+    </div>`;
+  const close = () => {
+    shade.remove();
+    win.remove();
+  };
+  win.querySelectorAll("[data-x]").forEach((b) => b.addEventListener("click", close));
+  win.querySelector("#s-logout")!.addEventListener("click", async () => {
+    await serverLogout();
+    location.reload();
+  });
+  win.addEventListener("keydown", (e) => {
+    e.stopPropagation();
+    if (e.key === "Escape") close();
+  });
+  shade.addEventListener("pointerdown", close);
+  document.body.append(shade, win);
+}
+
 export async function openSettings(onSaved: (s: Settings) => void) {
   document.getElementById("settings")?.remove();
+  if (onServer) return serverSettings();
   let s: Settings, info: CacheInfo, loc: Awaited<ReturnType<typeof api.getLocation>>;
   try {
     [s, info, loc] = await Promise.all([api.getSettings(), api.videoInfo(), api.getLocation()]);

@@ -248,6 +248,17 @@ Not tested yet (good first jobs on the new PC):
     `grow_folder`, kids leaving a removed folder); undo/redo (`put_back`) stamps "now". New ids get a
     random tail (`p15k3x`) so offline devices don't collide; pictures are named `<stem>-<fingerprint>.<ext>`.
     Merge is order-independent and idempotent (tests). Device clocks decide "newer".
+24. pinboard-server (#12 step 2): crates/pinboard-server (tiny_http, a thread per request). Board operations
+    moved to `pinboard_core::ops` (shared with the Tauri commands; `dispatch` runs them by name; `Caller`
+    blocks local file paths on the server). API: /api/ping, /api/login (cookie) + Bearer tokens
+    (`pinboard-server token add|list|rm`, SHA-256 hashes in `<data>/.server/tokens.json`), /api/boards,
+    /api/boards/:id[/sync] (`Store::sync_in`), DELETE (board tombstones in `.server/deleted-boards.json`,
+    410 for old copies), /api/boards/:id/assets/:file, /api/cmd/:name (the web page), /api/changes?since=N
+    (long poll; SSE didn't flush through tiny_http). The frontend detects the server via /api/ping
+    (`onServer` in api.ts) and shows a login. Container: packaging/server/Containerfile, CI
+    .github/workflows/server.yml builds, smoke-tests (packaging/server/smoke-test.sh) and publishes
+    ghcr.io/luminoowo/pinboard-server on main. The Claude container can't run containers (no /proc mount),
+    so images are only built in CI. Guide: docs/server.md.
 13. ~~All dialogs were invisible~~ (7.css hides `.window[role=dialog]` unless it's the URL `:target`, and
     its selector beat `.pb-dialog`): fixed. Link, File, Folder, Edit, Rename, Delete… dialogs show again.
     If the user's installed 0.1.0 build has no dialogs, that's why.

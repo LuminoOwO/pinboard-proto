@@ -1,0 +1,304 @@
+//! The board operations the app offers, shared by the desktop app (Tauri commands) and
+//! `pinboard-server` (its web page and sync API): the same code, so they behave the same.
+//! `dispatch` runs one by name with JSON arguments (camelCase keys, as the frontend sends them).
+
+use crate::{err, model::*, store::Store, Error, Result};
+use base64::Engine;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+
+/// What every change returns: the whole board after it, and the pin it made or changed.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Change {
+    pub board: Board,
+    pub pin: Option<Pin>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Move {
+    pub id: String,
+    pub x: f64,
+    pub y: f64,
+}
+
+/// What a delete took away, for undo.
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct Removed {
+    pub pins: Vec<Pin>,
+    pub edges: Vec<Edge>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct RemoveResult {
+    pub board: Board,
+    pub removed: Removed,
+}
+
+fn change(store: &Store, board: &str, f: impl FnOnce(&mut Board) -> Result<Option<String>>) -> Result<Change> {
+    let (board, id) = store.update(board, f)?;
+    let pin = id.and_then(|i| board.pin(&i).cloned());
+    Ok(Change { board, pin })
+}
+
+/// Opens a board by id or name; none (or not found): the default one (made on first start).
+pub fn open_board(store: &Store, board: Option<&str>) -> Result<Board> {
+    let id = match store.resolve(board) {
+        Ok(id) => id,
+        Err(_) => store.resolve(None)?,
+    };
+    store.load(&id)
+}
+
+pub fn add_pin(store: &Store, board: &str, mut pin: NewPin, by: &str) -> Result<Change> {
+    pin.by = Some(by.into());
+    pin.inbox = false;
+    change(store, board, |b| Ok(Some(b.add_pin(pin)?.id)))
+}
+
+pub fn update_pin(store: &Store, board: &str, id: &str, patch: PinPatch) -> Result<Change> {
+    change(store, board, |b| Ok(Some(b.update_pin(id, patch)?.id)))
+}
+
+/// Moves several pins at once (a drag). Folders take their pins along.
+pub fn move_pins(store: &Store, board: &str, moves: &[Move]) -> Result<Change> {
+    change(store, board, |b| {
+        for m in moves {
+            b.move_pin(&m.id, m.x, m.y)?;
+        }
+        Ok(None)
+    })
+}
+
+pub fn set_parent(store: &Store, board: &str, id: &str, folder: Option<&str>) -> Result<Change> {
+    change(store, board, |b| Ok(Some(b.set_parent(id, folder)?.id)))
+}
+
+pub fn remove_pins(store: &Store, board: &str, ids: &[String]) -> Result<RemoveResult> {
+    let (board, removed) = store.update(board, |b| {
+        let mut gone = Removed::default();
+        for id in ids {
+            if b.pin(id).is_none() {
+                continue;
+            }
+            gone.edges.extend(b.edges.iter().filter(|x| &x.from == id || &x.to == id).cloned());
+            let kids: Vec<String> = b.pins.iter().filter(|p| p.parent.as_deref() == Some(id)).map(|p| p.id.clone()).collect();
+            let p = b.remove_pin(id)?;
+            // Remember the folder's pins as they were, so undo puts them back inside.
+            for k in kids {
+                if let Some(kp) = b.pin(&k) {
+                    let mut kp = kp.clone();
+                    kp.parent = Some(p.id.clone());
+                    gone.pins.push(kp);
+                }
+            }
+            gone.pins.push(p);
+        }
+        gone.edges.sort_by(|a, b| a.id.cmp(&b.id));
+        gone.edges.dedup_by(|a, b| a.id == b.id);
+        Ok(gone)
+    })?;
+    Ok(RemoveResult { board, removed })
+}
+
+/// Undo / redo: puts these exact pins and lines back, drops the listed ids.
+pub fn put_back(store: &Store, board: &str, pins: Vec<Pin>, drop_pins: &[String], edges: Vec<Edge>, drop_edges: &[String]) -> Result<Change> {
+    change(store, board, |b| {
+        b.put_back(pins, drop_pins, edges, drop_edges);
+        Ok(None)
+    })
+}
+
+/// Undo for remove_pins (older frontends).
+pub fn restore(store: &Store, board: &str, removed: Removed) -> Result<Change> {
+    change(store, board, |b| {
+        b.put_back(removed.pins, &[], removed.edges, &[]);
+        Ok(None)
+    })
+}
+
+pub fn connect(store: &Store, board: &str, from: &str, to: &str, label: Option<String>) -> Result<Change> {
+    change(store, board, |b| {
+        b.connect(from, to, label)?;
+        Ok(None)
+    })
+}
+
+pub fn disconnect(store: &Store, board: &str, edge: &str) -> Result<Change> {
+    change(store, board, |b| {
+        b.disconnect(edge, None)?;
+        Ok(None)
+    })
+}
+
+pub fn fold(store: &Store, board: &str, id: &str, folded: bool) -> Result<Change> {
+    change(store, board, |b| Ok(Some(b.set_folded(id, folded)?.id)))
+}
+
+pub fn make_folder(store: &Store, board: &str, name: &str, ids: &[String], x: Option<f64>, y: Option<f64>, by: &str) -> Result<Change> {
+    change(store, board, |b| {
+        if ids.is_empty() {
+            let f = b.add_pin(NewPin { kind: Some(Kind::Folder), title: name.into(), x, y, by: Some(by.into()), ..Default::default() })?;
+            return Ok(Some(f.id));
+        }
+        Ok(Some(b.make_folder(name, ids, Some(by.into()))?.id))
+    })
+}
+
+/// A pasted or picked picture (base64, or a data: URL) becomes an image pin.
+#[allow(clippy::too_many_arguments)] // mirrors the app command
+pub fn import_image(store: &Store, board: &str, name: &str, data: &str, x: Option<f64>, y: Option<f64>, parent: Option<String>, by: &str) -> Result<Change> {
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data.split_once(',').map(|(_, d)| d).unwrap_or(data))
+        .map_err(|e| Error(format!("picture data: {e}")))?;
+    let asset = store.import_asset(board, name, &bytes)?;
+    change(store, board, |b| Ok(Some(b.add_pin(NewPin { kind: Some(Kind::Image), asset: Some(asset), x, y, parent, by: Some(by.into()), ..Default::default() })?.id)))
+}
+
+fn is_picture(path: &Path) -> bool {
+    matches!(
+        path.extension().map(|x| x.to_string_lossy().to_lowercase()).as_deref(),
+        Some("png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "bmp")
+    )
+}
+
+/// Files and folders dropped on the window (or typed in): pictures are copied in, the rest pinned by path.
+pub fn add_paths(store: &Store, board: &str, paths: &[String], x: f64, y: f64, parent: Option<String>, by: &str) -> Result<Change> {
+    let mut news = Vec::new();
+    for (i, p) in paths.iter().enumerate() {
+        let path = PathBuf::from(p.trim());
+        if !path.exists() {
+            return err(format!("{} doesn't exist", path.display()));
+        }
+        let (dx, dy) = (x + (i % 4) as f64 * 280.0, y + (i / 4) as f64 * 240.0);
+        let base = NewPin { x: Some(dx), y: Some(dy), parent: parent.clone(), by: Some(by.into()), ..Default::default() };
+        if path.is_dir() {
+            news.push(NewPin { kind: Some(Kind::Dir), path: Some(path.to_string_lossy().into()), ..base });
+        } else if is_picture(&path) {
+            let asset = store.import_asset_file(board, &path)?;
+            news.push(NewPin { kind: Some(Kind::Image), asset: Some(asset), ..base });
+        } else {
+            news.push(NewPin { kind: Some(Kind::File), path: Some(path.to_string_lossy().into()), ..base });
+        }
+    }
+    change(store, board, |b| {
+        let mut last = None;
+        for n in news {
+            last = Some(b.add_pin(n)?.id);
+        }
+        Ok(last)
+    })
+}
+
+pub fn set_board_ai(store: &Store, board: &str, share: bool) -> Result<Change> {
+    change(store, board, |b| {
+        b.set_ai_share(share);
+        Ok(None)
+    })
+}
+
+pub fn set_ai(store: &Store, board: &str, ids: &[String], rule: &str) -> Result<Change> {
+    let rule = AiRule::parse(rule)?;
+    change(store, board, |b| {
+        for id in ids {
+            b.set_ai(id, rule)?;
+        }
+        Ok(None)
+    })
+}
+
+/// Who may run what through `dispatch`.
+#[derive(Clone, Copy)]
+pub struct Caller<'a> {
+    /// Stored as the pin's `by`.
+    pub by: &'a str,
+    /// May pin files and folders by their path on this computer (the desktop app); a server must not
+    /// read paths a browser sends it.
+    pub local_files: bool,
+}
+
+fn s<'a>(a: &'a Value, k: &str) -> Result<&'a str> {
+    a.get(k).and_then(Value::as_str).ok_or_else(|| Error(format!("'{k}' is missing")))
+}
+
+fn opt_s(a: &Value, k: &str) -> Option<String> {
+    a.get(k).and_then(Value::as_str).map(String::from)
+}
+
+fn f(a: &Value, k: &str) -> Option<f64> {
+    a.get(k).and_then(Value::as_f64)
+}
+
+fn de<T: serde::de::DeserializeOwned>(a: &Value, k: &str) -> Result<T> {
+    serde_json::from_value(a.get(k).cloned().unwrap_or(Value::Null)).map_err(|e| Error(format!("'{k}': {e}")))
+}
+
+/// Runs one operation by name. `a` holds the arguments as the frontend sends them (camelCase).
+pub fn dispatch(store: &Store, caller: Caller, cmd: &str, a: &Value) -> Result<Value> {
+    let by = caller.by;
+    let board = || s(a, "board");
+    let out = |c: Change| Ok(serde_json::to_value(c)?);
+    match cmd {
+        "list_boards" => Ok(serde_json::to_value(store.list()?)?),
+        "open_board" => Ok(serde_json::to_value(open_board(store, a.get("board").and_then(Value::as_str))?)?),
+        "create_board" => Ok(serde_json::to_value(store.create(s(a, "name")?)?)?),
+        "rename_board" => Ok(serde_json::to_value(store.rename(board()?, s(a, "name")?)?)?),
+        "delete_board" => {
+            store.delete(board()?)?;
+            Ok(Value::Null)
+        }
+        "set_default_board" => {
+            store.set_default(board()?)?;
+            Ok(Value::Null)
+        }
+        "add_pin" => out(add_pin(store, board()?, de(a, "pin")?, by)?),
+        "update_pin" => out(update_pin(store, board()?, s(a, "id")?, de(a, "patch")?)?),
+        "move_pins" => out(move_pins(store, board()?, &de::<Vec<Move>>(a, "moves")?)?),
+        "set_parent" => out(set_parent(store, board()?, s(a, "id")?, a.get("folder").and_then(Value::as_str))?),
+        "remove_pins" => Ok(serde_json::to_value(remove_pins(store, board()?, &de::<Vec<String>>(a, "ids")?)?)?),
+        "put_back" => out(put_back(store, board()?, de(a, "pins")?, &de::<Vec<String>>(a, "dropPins")?, de(a, "edges")?, &de::<Vec<String>>(a, "dropEdges")?)?),
+        "restore" => out(restore(store, board()?, de(a, "removed")?)?),
+        "connect" => out(connect(store, board()?, s(a, "from")?, s(a, "to")?, opt_s(a, "label"))?),
+        "disconnect" => out(disconnect(store, board()?, s(a, "edge")?)?),
+        "fold" => out(fold(store, board()?, s(a, "id")?, a.get("folded").and_then(Value::as_bool).unwrap_or(true))?),
+        "make_folder" => out(make_folder(store, board()?, s(a, "name")?, &de::<Vec<String>>(a, "ids").unwrap_or_default(), f(a, "x"), f(a, "y"), by)?),
+        "import_image" => out(import_image(store, board()?, s(a, "name")?, s(a, "data")?, f(a, "x"), f(a, "y"), opt_s(a, "parent"), by)?),
+        "add_paths" if caller.local_files => out(add_paths(store, board()?, &de::<Vec<String>>(a, "paths")?, f(a, "x").unwrap_or(0.0), f(a, "y").unwrap_or(0.0), opt_s(a, "parent"), by)?),
+        "add_paths" => err("files and folders can only be pinned in the desktop app"),
+        "set_board_ai" => out(set_board_ai(store, board()?, a.get("share").and_then(Value::as_bool).unwrap_or(false))?),
+        "set_ai" => out(set_ai(store, board()?, &de::<Vec<String>>(a, "ids")?, s(a, "rule")?)?),
+        _ => Err(Error(format!("unknown command '{cmd}'"))),
+    }
+}
+
+/// The commands `dispatch` knows (for documentation and tests).
+pub fn commands() -> Value {
+    json!([
+        "list_boards", "open_board", "create_board", "rename_board", "delete_board", "set_default_board", "add_pin", "update_pin",
+        "move_pins", "set_parent", "remove_pins", "put_back", "restore", "connect", "disconnect", "fold", "make_folder",
+        "import_image", "add_paths", "set_board_ai", "set_ai"
+    ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dispatch_runs_the_app_commands() {
+        let d = tempfile::tempdir().unwrap();
+        let st = Store::open(d.path()).unwrap();
+        let web = Caller { by: "web", local_files: false };
+        let b: Board = serde_json::from_value(dispatch(&st, web, "open_board", &json!({})).unwrap()).unwrap();
+        let c: Change = serde_json::from_value(dispatch(&st, web, "add_pin", &json!({"board": b.id, "pin": {"kind": "note", "text": "hi", "x": 10, "y": 20}})).unwrap()).unwrap();
+        let p = c.pin.unwrap();
+        assert_eq!((p.text.as_str(), p.by.as_deref()), ("hi", Some("web")));
+        dispatch(&st, web, "move_pins", &json!({"board": b.id, "moves": [{"id": p.id, "x": 300, "y": 40}]})).unwrap();
+        let r: RemoveResult = serde_json::from_value(dispatch(&st, web, "remove_pins", &json!({"board": b.id, "ids": [p.id]})).unwrap()).unwrap();
+        assert_eq!(r.removed.pins.len(), 1);
+        dispatch(&st, web, "put_back", &json!({"board": b.id, "pins": r.removed.pins, "dropPins": [], "edges": [], "dropEdges": []})).unwrap();
+        assert_eq!(st.load(&b.id).unwrap().pin(&p.id).unwrap().x, 300.0);
+        assert!(dispatch(&st, web, "add_paths", &json!({"board": b.id, "paths": ["/etc/passwd"], "x": 0, "y": 0})).is_err(), "a server never reads paths it's sent");
+        assert!(dispatch(&st, web, "nope", &json!({})).is_err());
+    }
+}

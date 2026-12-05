@@ -130,7 +130,7 @@ impl Store {
         self.board_dir(id).join("assets")
     }
 
-    fn check_id(id: &str) -> Result<()> {
+    pub fn check_id(id: &str) -> Result<()> {
         if id.is_empty() || id.contains(['/', '\\']) || id.starts_with('.') {
             return err(format!("bad board id '{id}'"));
         }
@@ -188,6 +188,34 @@ impl Store {
         b.id = id.to_string();
         b.repair();
         Ok(b)
+    }
+
+    /// Takes in a copy of a board from another device (syncing): merged into the board with the same
+    /// id (`Board::merge`), or stored as a new board when there is none yet. Returns the result.
+    pub fn sync_in(&self, incoming: &Board) -> Result<Board> {
+        Self::check_id(&incoming.id)?;
+        let dir = self.board_dir(&incoming.id);
+        // Creating the folder decides who is first when two devices send the same new board at once.
+        if fs::create_dir(&dir).is_ok() {
+            let mut b = incoming.clone();
+            b.rev = b.rev.max(1);
+            b.repair();
+            fs::create_dir_all(dir.join("assets"))?;
+            write_atomic(&dir.join(BOARD_FILE), &serde_json::to_vec_pretty(&b)?)?;
+            return Ok(b);
+        }
+        // The folder may exist while its board.json is still being written by the other side.
+        for _ in 0..50 {
+            if dir.join(BOARD_FILE).exists() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        Ok(self.update(&incoming.id, |b| {
+            b.merge(incoming);
+            Ok(())
+        })?
+        .0)
     }
 
     /// Makes a new board (the id comes from the name, made unique).
@@ -644,6 +672,21 @@ mod tests {
         c.move_pin(&f.id, f.x + 500.0, f.y).unwrap();
         d.merge(&c);
         assert_eq!(d.pin(&kid).unwrap().x, kx + 500.0, "the folder's pins moved along");
+    }
+
+    #[test]
+    fn sync_in_creates_then_merges() {
+        let (_d, s) = store();
+        let (mut a, mut b) = twins();
+        let made = s.sync_in(&a).unwrap();
+        assert_eq!(made.pins.len(), 1);
+        assert!(s.list().unwrap().iter().any(|x| x.id == "ideas"));
+        a.add_pin(NewPin { x: Some(0.0), y: Some(300.0), ..note("phone") }).unwrap();
+        b.add_pin(NewPin { x: Some(300.0), y: Some(300.0), ..note("pc") }).unwrap();
+        s.sync_in(&a).unwrap();
+        let both = s.sync_in(&b).unwrap();
+        assert_eq!(both.pins.len(), 3, "both devices' new pins are on the server");
+        assert!(s.sync_in(&Board::new("../evil", "x")).is_err());
     }
 
     #[test]

@@ -1,0 +1,236 @@
+//! pinboard-server: keeps your boards on a server (e.g. in a container on a home server) and syncs
+//! them with your devices; also serves the board as a web page.
+//!
+//!     pinboard-server                      serve (PINBOARD_LISTEN, PINBOARD_WEB, PINBOARD_DIR)
+//!     pinboard-server token add "phone"    make a device token (shown once)
+//!     pinboard-server token list
+//!     pinboard-server token rm "phone"
+
+mod auth;
+mod web;
+
+use clap::{Parser, Subcommand};
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::sync::Arc;
+
+#[derive(Parser)]
+#[command(name = "pinboard-server", version, about = "Keeps your boards on a server and syncs them with your devices")]
+struct Cli {
+    #[command(subcommand)]
+    cmd: Option<Cmd>,
+    /// Address to listen on (default: $PINBOARD_LISTEN or 0.0.0.0:8787)
+    #[arg(long, global = true)]
+    listen: Option<String>,
+    /// Folder with the built web page (default: $PINBOARD_WEB, else none)
+    #[arg(long, global = true)]
+    web: Option<PathBuf>,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Run the server (the default)
+    Serve,
+    /// Device tokens: one per device or browser
+    Token {
+        #[command(subcommand)]
+        cmd: TokenCmd,
+    },
+}
+
+#[derive(Subcommand)]
+enum TokenCmd {
+    /// Make a token for a device (it's shown once; keep it somewhere safe)
+    Add { name: String },
+    /// List the devices that have a token
+    List,
+    /// Take a device's token away
+    Rm { name: String },
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    let store = match pinboard_core::Store::open_default() {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("pinboard-server: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let web_dir = cli.web.or_else(|| std::env::var_os("PINBOARD_WEB").filter(|v| !v.is_empty()).map(PathBuf::from));
+    let server = web::Server::new(store, web_dir);
+    let result = match cli.cmd.unwrap_or(Cmd::Serve) {
+        Cmd::Serve => {
+            let listen = cli.listen.or_else(|| std::env::var("PINBOARD_LISTEN").ok().filter(|v| !v.is_empty())).unwrap_or_else(|| "0.0.0.0:8787".into());
+            if server.tokens.list().is_empty() {
+                eprintln!("No device tokens yet: make one with `pinboard-server token add <name>` to log in.");
+            }
+            web::serve(Arc::new(server), &listen)
+        }
+        Cmd::Token { cmd: TokenCmd::Add { name } } => server.tokens.add(&name).map(|t| {
+            println!("Token for {name} (shown only now):\n\n  {t}\n\nEnter it in Pinboard's sync settings or on the web page's login.");
+        }),
+        Cmd::Token { cmd: TokenCmd::List } => {
+            let list = server.tokens.list();
+            if list.is_empty() {
+                println!("No tokens yet. Make one: pinboard-server token add <name>");
+            }
+            for t in list {
+                let used = if t.last_used == 0 { "never used".to_string() } else { format!("last used {}", ago(t.last_used)) };
+                println!("{:<24} made {}, {used}", t.name, ago(t.created));
+            }
+            Ok(())
+        }
+        Cmd::Token { cmd: TokenCmd::Rm { name } } => server.tokens.remove(&name).map(|_| println!("Removed the token for {name}.")),
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("pinboard-server: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn ago(ms: u64) -> String {
+    let s = pinboard_core::now_ms().saturating_sub(ms) / 1000;
+    match s {
+        0..=59 => "just now".into(),
+        60..=3599 => format!("{} min ago", s / 60),
+        3600..=86_399 => format!("{} h ago", s / 3600),
+        _ => format!("{} days ago", s / 86_400),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pinboard_core::{Board, NewPin, Kind};
+    use serde_json::{json, Value};
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+
+    /// A minimal HTTP/1.1 client for the tests: (status, headers, body).
+    fn http(addr: &str, method: &str, path: &str, token: Option<&str>, body: &[u8]) -> (u16, String, Vec<u8>) {
+        let mut s = TcpStream::connect(addr).unwrap();
+        let auth = token.map(|t| format!("Authorization: Bearer {t}\r\n")).unwrap_or_default();
+        write!(s, "{method} {path} HTTP/1.1\r\nHost: x\r\n{auth}Content-Length: {}\r\nConnection: close\r\n\r\n", body.len()).unwrap();
+        s.write_all(body).unwrap();
+        let mut out = Vec::new();
+        s.read_to_end(&mut out).unwrap();
+        let split = out.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+        let head = String::from_utf8_lossy(&out[..split]).to_string();
+        let status = head.split(' ').nth(1).unwrap().parse().unwrap();
+        let mut body = out[split + 4..].to_vec();
+        if head.to_lowercase().contains("transfer-encoding: chunked") {
+            body = unchunk(&body);
+        }
+        (status, head, body)
+    }
+
+    fn unchunk(b: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut i = 0;
+        while let Some(nl) = b[i..].windows(2).position(|w| w == b"\r\n") {
+            let n = usize::from_str_radix(std::str::from_utf8(&b[i..i + nl]).unwrap().trim(), 16).unwrap_or(0);
+            if n == 0 {
+                break;
+            }
+            out.extend_from_slice(&b[i + nl + 2..i + nl + 2 + n]);
+            i += nl + 2 + n + 2;
+        }
+        out
+    }
+
+    fn json_of(b: &[u8]) -> Value {
+        serde_json::from_slice(b).unwrap()
+    }
+
+    fn start() -> (tempfile::TempDir, String, String) {
+        let d = tempfile::tempdir().unwrap();
+        let store = pinboard_core::Store::open(d.path()).unwrap();
+        let server = web::Server::new(store, None);
+        let token = server.tokens.add("test laptop").unwrap();
+        let addr = web::spawn(Arc::new(server));
+        (d, addr, token)
+    }
+
+    #[test]
+    fn needs_a_token() {
+        let (_d, addr, token) = start();
+        assert_eq!(http(&addr, "GET", "/api/ping", None, b"").0, 200);
+        assert_eq!(http(&addr, "GET", "/api/boards", None, b"").0, 401);
+        assert_eq!(http(&addr, "GET", "/api/boards", Some("pb_wrong"), b"").0, 401);
+        assert_eq!(http(&addr, "GET", "/api/boards", Some(&token), b"").0, 200);
+        let (code, head, _) = http(&addr, "POST", "/api/login", None, json!({"token": token}).to_string().as_bytes());
+        assert_eq!(code, 200);
+        assert!(head.contains("pb_session=") && head.contains("HttpOnly"), "{head}");
+    }
+
+    #[test]
+    fn two_devices_sync_through_the_server() {
+        let (_d, addr, token) = start();
+        let t = Some(token.as_str());
+        // The phone makes a board offline and syncs it up.
+        let mut phone = Board::new("trip", "Trip");
+        phone.add_pin(NewPin { kind: Some(Kind::Note), text: "packing list".into(), x: Some(0.0), y: Some(0.0), ..Default::default() }).unwrap();
+        let (code, _, body) = http(&addr, "POST", "/api/boards/trip/sync", t, &serde_json::to_vec(&phone).unwrap());
+        assert_eq!(code, 200, "{}", String::from_utf8_lossy(&body));
+        // The PC gets it, both add a pin offline, both sync: everyone ends up with everything.
+        let (_, _, body) = http(&addr, "GET", "/api/boards/trip", t, b"");
+        let mut pc: Board = serde_json::from_slice(&body).unwrap();
+        pc.add_pin(NewPin { kind: Some(Kind::Note), text: "from the PC".into(), x: Some(300.0), y: Some(0.0), ..Default::default() }).unwrap();
+        phone.add_pin(NewPin { kind: Some(Kind::Note), text: "from the phone".into(), x: Some(0.0), y: Some(300.0), ..Default::default() }).unwrap();
+        http(&addr, "POST", "/api/boards/trip/sync", t, &serde_json::to_vec(&pc).unwrap());
+        let (_, _, body) = http(&addr, "POST", "/api/boards/trip/sync", t, &serde_json::to_vec(&phone).unwrap());
+        let merged: Board = serde_json::from_slice(&body).unwrap();
+        assert_eq!(merged.pins.len(), 3);
+        // The board list shows it; deleting it reaches the other devices as "gone".
+        let list = json_of(&http(&addr, "GET", "/api/boards", t, b"").2);
+        assert!(list["boards"].as_array().unwrap().iter().any(|b| b["id"] == "trip"));
+        assert_eq!(http(&addr, "DELETE", "/api/boards/trip", t, b"").0, 200);
+        let (code, _, body) = http(&addr, "POST", "/api/boards/trip/sync", t, &serde_json::to_vec(&merged).unwrap());
+        assert_eq!(code, 410, "an old copy doesn't bring a deleted board back: {}", String::from_utf8_lossy(&body));
+        assert!(json_of(&http(&addr, "GET", "/api/boards", t, b"").2)["deleted"]["trip"].is_number());
+    }
+
+    #[test]
+    fn changes_wake_up_a_waiting_client() {
+        let (_d, addr, token) = start();
+        let t = token.clone();
+        let seq = json_of(&http(&addr, "GET", "/api/changes", Some(&token), b"").2)["seq"].as_u64().unwrap();
+        let a2 = addr.clone();
+        let waiter = std::thread::spawn(move || {
+            let started = std::time::Instant::now();
+            let v = json_of(&http(&a2, "GET", &format!("/api/changes?since={seq}"), Some(&t), b"").2);
+            (v, started.elapsed())
+        });
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let b = json_of(&http(&addr, "POST", "/api/cmd/open_board", Some(&token), b"{}").2);
+        http(&addr, "POST", "/api/cmd/add_pin", Some(&token), json!({"board": b["id"], "pin": {"kind": "note", "text": "x", "x": 0, "y": 0}}).to_string().as_bytes());
+        let (v, took) = waiter.join().unwrap();
+        assert!(took < std::time::Duration::from_secs(5), "answered right after the change, not at the timeout ({took:?})");
+        assert!(v["events"].as_array().unwrap().iter().any(|e| e["type"] == "board" && e["id"] == b["id"]), "{v}");
+        let stale = json_of(&http(&addr, "GET", "/api/changes?since=999999", Some(&token), b"").2);
+        assert_eq!(stale["reset"], json!(true), "a client from before a restart is told to reload");
+    }
+
+    #[test]
+    fn web_page_commands_and_pictures() {
+        let (_d, addr, token) = start();
+        let t = Some(token.as_str());
+        let b = json_of(&http(&addr, "POST", "/api/cmd/open_board", t, b"{}").2);
+        let id = b["id"].as_str().unwrap().to_string();
+        let r = json_of(&http(&addr, "POST", "/api/cmd/add_pin", t, json!({"board": id, "pin": {"kind": "note", "text": "from the browser", "x": 5, "y": 5}}).to_string().as_bytes()).2);
+        assert_eq!(r["pin"]["by"], "web");
+        let (code, _, body) = http(&addr, "POST", "/api/cmd/add_paths", t, json!({"board": id, "paths": ["/etc"], "x": 0, "y": 0}).to_string().as_bytes());
+        assert_eq!(code, 400, "the server never pins its own files: {}", String::from_utf8_lossy(&body));
+        let png = b"\x89PNG\r\n\x1a\nfake";
+        assert_eq!(http(&addr, "PUT", &format!("/api/boards/{id}/assets/cat-12345678.png"), t, png).0, 201);
+        let (code, head, body) = http(&addr, "GET", &format!("/api/boards/{id}/assets/cat-12345678.png"), t, b"");
+        assert_eq!((code, body.as_slice()), (200, &png[..]));
+        assert!(head.contains("image/png"));
+        assert_eq!(http(&addr, "GET", &format!("/api/boards/{id}/assets/..%2Fboard.json"), t, b"").0, 404);
+        assert_eq!(http(&addr, "PUT", "/api/boards/..%2F..%2Fetc/assets/x.png", t, png).0, 400);
+    }
+}

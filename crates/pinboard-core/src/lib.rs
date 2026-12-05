@@ -16,6 +16,7 @@
 //! can all write at the same time without losing each other's changes.
 
 mod model;
+pub mod ops;
 mod store;
 
 pub use model::*;

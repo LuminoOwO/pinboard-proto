@@ -1,9 +1,9 @@
-# The core library, the `pin` command line tool and the MCP server for Claude.
+# The core library, the `pin` command line tool, the MCP server for Claude and pinboard-server (sync).
 # The desktop / Android app lives in src-tauri/ (its own Cargo project, because
 # scripts/chromium.py rewrites its Cargo.toml for the Linux Chromium build).
 [workspace]
 resolver = "2"
-members = ["crates/pinboard-core", "crates/pin-cli", "crates/pinboard-mcp"]
+members = ["crates/pinboard-core", "crates/pin-cli", "crates/pinboard-mcp", "crates/pinboard-server"]
 exclude = ["src-tauri", ".tools"]
 
 [workspace.package]

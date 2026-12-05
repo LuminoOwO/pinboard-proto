@@ -1,5 +1,6 @@
 import "7.css/dist/7.css";
 import "./style.css";
+import * as apiMod from "./api";
 import { api, assetUrlNow, init, inTauri, isVideoPath, onBoardChanged, onFileDrop, onVideoProgress, pinFileUrl, type Settings } from "./api";
 import { openSettings } from "./settings";
 import type { Board, BoardSummary, Edge, Kind, Pin } from "./types";
@@ -2023,9 +2024,42 @@ document.addEventListener("pointerdown", (e) => {
   if (boardsOpen && !t.closest("#boards, #b-boards, .pb-dialog, .shade")) toggleBoards(false);
 });
 
+// ---------- logging in to pinboard-server (the web page) ----------
+function showLogin() {
+  if (document.getElementById("login")) return;
+  const shade = h("div", { class: "shade login-shade" });
+  const win = h("div", { id: "login", class: "window active pb-dialog", role: "dialog", "aria-label": "Log in" });
+  win.innerHTML = `
+    <div class="title-bar"><div class="title-bar-text">Pinboard on your server</div></div>
+    <form class="window-body has-space">
+      <p>Log in with a device token. Make one on the server:<br><code>pinboard-server token add "browser"</code></p>
+      <div class="field-row-stacked"><label for="login-token">Token</label><input id="login-token" type="password" autocomplete="current-password" placeholder="pb_…"/></div>
+      <p class="login-err" role="alert"></p>
+      <section class="dlg-buttons"><button class="default" type="submit">Log in</button></section>
+    </form>`;
+  win.querySelector("form")!.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const err = win.querySelector<HTMLElement>(".login-err")!;
+    err.textContent = "";
+    try {
+      await apiMod.serverLoginWith(win.querySelector<HTMLInputElement>("#login-token")!.value);
+      location.reload();
+    } catch (x) {
+      err.textContent = String(x);
+    }
+  });
+  win.addEventListener("keydown", (e) => e.stopPropagation());
+  document.body.append(shade, win);
+  win.querySelector<HTMLInputElement>("#login-token")!.focus();
+}
+addEventListener("pb-login", showLogin);
+addEventListener("pb-reload", () => reload());
+
 // ---------- start ----------
 (async () => {
   await init();
+  if (apiMod.onServer && !apiMod.serverLogin) return showLogin();
+  document.documentElement.classList.toggle("on-server", apiMod.onServer);
   let last: string | undefined;
   try {
     last = localStorage.getItem("pb.board") ?? undefined;
