@@ -119,6 +119,15 @@ claude.ai can use the boards you share with AI, as a connector: <https://claude.
 reachable over HTTPS from the internet (next section). If the address the server sees differs
 from the public one (an unusual proxy), set `PINBOARD_PUBLIC_URL=https://pinboard.example.com`.
 
+### Get the apps from your server
+
+The server mirrors the app builds (the `dev` pre-release of this repository) and offers them at
+**`/downloads/`**, e.g. `https://pinboard.example.com/downloads/` or, at home and fastest,
+`http://<server's LAN address>:8790/downloads/`. No login needed (they're public builds). It
+checks GitHub every 30 minutes; a new build appears once it's fully downloaded. Settings:
+`PINBOARD_DOWNLOADS=off` switches it off, `PINBOARD_RELEASES_REPO` / `PINBOARD_RELEASES_TAG`
+pick another repository or release. The files are kept in `<data>/.server/downloads`.
+
 ## 5. Reach it from anywhere (HTTPS)
 
 Keep the port private and put HTTPS in front. Two easy ways:

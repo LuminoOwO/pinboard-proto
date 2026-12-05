@@ -88,6 +88,8 @@ chosen in Settings (`~/.config/pinboard/location`), else `~/.local/share/pinboar
 - `POST /api/cmd/:name` runs an app command for the web page (`ops::dispatch`; local file paths
   are refused).
 - `GET /api/changes?since=N`: long poll, answers when something changes or after 25 s.
+- `GET /downloads/` (`downloads.rs`): a mirror of a GitHub release's files (default: the `dev`
+  pre-release), refreshed every 30 minutes, served without login.
 - **The claude.ai connector** (`oauth.rs`): `/.well-known/oauth-protected-resource` and
   `/.well-known/oauth-authorization-server`, `POST /oauth/register` (dynamic client
   registration), `GET`/`POST /oauth/authorize` (the approval page: a device token or the web

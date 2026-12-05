@@ -72,10 +72,15 @@ fn main() -> ExitCode {
         }
     };
     let web_dir = cli.web.or_else(|| std::env::var_os("PINBOARD_WEB").filter(|v| !v.is_empty()).map(PathBuf::from));
-    let server = web::Server::new(store, web_dir);
+    let mut server = web::Server::new(store, web_dir);
     let result = match cli.cmd.unwrap_or(Cmd::Serve) {
         Cmd::Serve => {
             let listen = cli.listen.or_else(|| std::env::var("PINBOARD_LISTEN").ok().filter(|v| !v.is_empty())).unwrap_or_else(|| "0.0.0.0:8787".into());
+            // The apps to download, mirrored from GitHub (only while serving).
+            server.downloads = pinboard_server::downloads::Downloads::from_env(server.store.root());
+            if let Some(d) = &server.downloads {
+                d.start();
+            }
             if server.tokens.list().is_empty() {
                 eprintln!("No device tokens yet: make one with `pinboard-server token add <name>` to log in.");
             }
@@ -334,6 +339,72 @@ mod tests {
         assert_eq!(server_oauth.grants().len(), 1);
         assert_eq!(server_oauth.revoke("all"), 1);
         assert_eq!(ping(&access2), 401, "revoked with `pinboard-server ai rm` (another process): locked out");
+    }
+
+    /// A fake GitHub: GET /repos/o/r/releases/tags/dev answers `release`, /files/<name> the bytes.
+    fn fake_github(release: Arc<std::sync::Mutex<Value>>, files: Arc<std::sync::Mutex<std::collections::HashMap<String, Vec<u8>>>>, hits: Arc<std::sync::atomic::AtomicUsize>) -> String {
+        let http = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let addr = format!("http://{}", http.server_addr().to_ip().unwrap());
+        std::thread::spawn(move || {
+            for req in http.incoming_requests() {
+                let url = req.url().to_string();
+                if url.starts_with("/repos/") {
+                    let _ = req.respond(tiny_http::Response::from_string(release.lock().unwrap().to_string()));
+                } else if let Some(n) = url.strip_prefix("/files/") {
+                    hits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let b = files.lock().unwrap().get(n).cloned().unwrap_or_default();
+                    let _ = req.respond(tiny_http::Response::from_data(b));
+                } else {
+                    let _ = req.respond(tiny_http::Response::empty(404));
+                }
+            }
+        });
+        addr
+    }
+
+    #[test]
+    fn downloads_mirror_the_release_and_serve_it() {
+        use pinboard_server::downloads::Downloads;
+        let d = tempfile::tempdir().unwrap();
+        let deb = vec![7u8; 300_000];
+        let apk = b"PK\x03\x04 android".to_vec();
+        let files = Arc::new(std::sync::Mutex::new(std::collections::HashMap::from([("pinboard_0.1.0_amd64.deb".to_string(), deb.clone()), ("pinboard_0.1.0_android.apk".to_string(), apk.clone())])));
+        let release = Arc::new(std::sync::Mutex::new(Value::Null));
+        let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let gh = fake_github(release.clone(), files.clone(), hits.clone());
+        let asset = |n: &str, size: usize, upd: &str| json!({"name": n, "size": size, "updated_at": upd, "browser_download_url": format!("{gh}/files/{n}")});
+        *release.lock().unwrap() = json!({"name": "Dev build", "target_commitish": "45de760abcdef", "assets": [asset("pinboard_0.1.0_amd64.deb", deb.len(), "t1"), asset("pinboard_0.1.0_android.apk", apk.len(), "t1"), asset("../evil", 1, "t1")]});
+        let dl = Arc::new(Downloads::new(d.path(), &gh, "o/r", "dev"));
+        assert_eq!(dl.check().unwrap(), 2, "both files fetched, the bad name skipped");
+        let store = pinboard_core::Store::open(d.path()).unwrap();
+        let mut server = web::Server::new(store, None);
+        server.downloads = Some(dl.clone());
+        let addr = web::spawn(Arc::new(server));
+        let (code, _, page) = http(&addr, "GET", "/downloads/", None, b"");
+        let page = String::from_utf8_lossy(&page).to_string();
+        assert_eq!(code, 200, "no login needed");
+        assert!(page.contains("pinboard_0.1.0_amd64.deb") && page.contains("Android") && page.contains("45de760"), "{page}");
+        let (code, head, body) = http(&addr, "GET", "/downloads/pinboard_0.1.0_amd64.deb", None, b"");
+        assert_eq!((code, body.len()), (200, deb.len()));
+        assert!(head.contains("application/vnd.debian.binary-package") && head.contains("attachment"), "{head}");
+        assert_eq!(http(&addr, "GET", "/downloads/..%2Fmirror.json", None, b"").0, 404);
+        assert_eq!(http(&addr, "GET", "/downloads/mirror.json", None, b"").0, 404, "only files of the release");
+        // Nothing new: nothing fetched again.
+        let before = hits.load(std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(dl.check().unwrap(), 0);
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), before);
+        // A new build of the .deb, the .apk gone from the release.
+        let deb2 = vec![9u8; 250_000];
+        files.lock().unwrap().insert("pinboard_0.1.0_amd64.deb".into(), deb2.clone());
+        *release.lock().unwrap() = json!({"name": "Dev build", "target_commitish": "abc", "assets": [asset("pinboard_0.1.0_amd64.deb", deb2.len(), "t2")]});
+        assert_eq!(dl.check().unwrap(), 1);
+        assert_eq!(http(&addr, "GET", "/downloads/pinboard_0.1.0_amd64.deb", None, b"").2, deb2);
+        assert_eq!(http(&addr, "GET", "/downloads/pinboard_0.1.0_android.apk", None, b"").0, 404, "gone from the release, gone here");
+        // A cut-off download isn't served.
+        files.lock().unwrap().insert("pinboard_0.1.0_amd64.deb".into(), vec![1u8; 10]);
+        *release.lock().unwrap() = json!({"assets": [asset("pinboard_0.1.0_amd64.deb", 250_001, "t3")]});
+        assert!(dl.check().is_err());
+        assert_eq!(http(&addr, "GET", "/downloads/pinboard_0.1.0_amd64.deb", None, b"").2, deb2, "the old good file stays");
     }
 
     #[test]

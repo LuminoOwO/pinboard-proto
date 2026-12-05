@@ -124,6 +124,8 @@ boards go to `<data>/trash/`. `pin path` prints the folder in use.
 
 ## Install
 
+Running your own `pinboard-server`? It offers the latest builds at `/downloads/` too (fast at home).
+
 Builds are on the [Releases page](https://github.com/LuminoOwO/pinboard-proto/releases) (the `dev`
 pre-release is the latest Linux build of `main`); GitHub Actions makes them all:
 

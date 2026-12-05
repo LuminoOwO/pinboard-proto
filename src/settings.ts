@@ -129,7 +129,8 @@ function serverSettings() {
         <legend>Pinboard on your server</legend>
         <p>This browser is logged in${serverDevice ? ` with the token <b>${esc(serverDevice)}</b>` : ""}. Your boards are kept on the
           server and sync with your devices.</p>
-        <p class="set-hint">The board folder and video conversion are set in the desktop app.</p>
+        <p class="set-hint">The board folder and video conversion are set in the desktop app.
+          Get the apps for your computers and phone: <a href="/downloads/" target="_blank" rel="noopener">${esc(location.origin)}/downloads/</a></p>
         <div class="set-cache"><span></span><button id="s-logout">Log out</button></div>
       </fieldset>
       <fieldset>

@@ -27,6 +27,8 @@ pub struct Server {
     pub web: Option<PathBuf>,
     /// AI apps connected over OAuth (the claude.ai connector).
     pub oauth: OAuth,
+    /// The apps to download (a mirror of a GitHub release), if switched on.
+    pub downloads: Option<Arc<crate::downloads::Downloads>>,
     hub: Hub,
     /// Boards deleted on some device: id -> when (ms), so other devices drop them too.
     deleted: Mutex<BTreeMap<String, u64>>,
@@ -111,7 +113,7 @@ const PAGE_CSS: &str = "body{margin:0;min-height:100vh;display:grid;place-items:
 .t{padding:7px 12px;color:#fff;font-weight:600;background:linear-gradient(#5f8fc4,#3a6ea8);text-shadow:0 1px 2px #000}\
 .b{padding:16px 18px}h1{font-size:18px;margin:0 0 8px}p{margin:0 0 12px}.s{color:#555;font-size:13px}code{font-size:13px}\
 label{display:block;font-size:13px;margin-bottom:4px}input{width:100%;box-sizing:border-box;font:inherit;padding:6px 8px;border:1px solid #8e8f8f;border-radius:3px;background:#fff;color:#111}\
-.row{display:flex;flex-direction:row-reverse;gap:8px;margin-top:14px}button{font:inherit;min-width:86px;padding:5px 14px;border:1px solid #707070;border-radius:3px;background:linear-gradient(#f2f2f2,#cfcfcf);color:#111}\
+.row{display:flex;flex-direction:row-reverse;gap:8px;margin-top:14px}ul.dl{padding-left:18px}ul.dl li{margin:0 0 10px}ul.dl a{font-weight:600}button{font:inherit;min-width:86px;padding:5px 14px;border:1px solid #707070;border-radius:3px;background:linear-gradient(#f2f2f2,#cfcfcf);color:#111}\
 button.go{border-color:#3c7fb1;background:linear-gradient(#eaf6fd,#a7d9f5)}.e{color:#b3261e;font-size:13px;margin:8px 0 0}\
 @media(prefers-color-scheme:dark){body{background:#4a3421}.w{background:#262b31;color:#e6edf5;border-color:#000}.s{color:#aab4bf}input{background:#1d2228;color:#e6edf5;border-color:#444}button{background:linear-gradient(#3a424c,#2a3038);color:#e6edf5;border-color:#111}button.go{background:linear-gradient(#2d5a80,#1f4060)}.e{color:#ff9a8f}}";
 
@@ -201,7 +203,7 @@ impl Server {
         let deleted_file = store.root().join(".server").join("deleted-boards.json");
         let deleted = fs::read(&deleted_file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         let oauth = OAuth::open(store.root());
-        Server { store, tokens, web, oauth, hub: Hub::default(), deleted: Mutex::new(deleted), deleted_file }
+        Server { store, tokens, web, oauth, downloads: None, hub: Hub::default(), deleted: Mutex::new(deleted), deleted_file }
     }
 
     fn header<'a>(req: &'a Request, name: &str) -> Option<&'a str> {
@@ -396,6 +398,61 @@ impl Server {
         })
     }
 
+    /// /downloads/: the apps, mirrored from GitHub (no login: they're public builds).
+    fn download(&self, method: &Method, path: &str) -> Reply {
+        use crate::downloads::{describe, safe_name};
+        let Some(d) = &self.downloads else {
+            return message_page(404, "No downloads here", "This Pinboard server doesn't offer the apps (PINBOARD_DOWNLOADS=off).");
+        };
+        if !matches!(method, Method::Get | Method::Head) {
+            return error(405, "GET only");
+        }
+        let name = percent_decode(path.trim_start_matches("/downloads").trim_start_matches('/'));
+        if name.is_empty() {
+            let files = d.ready();
+            let m = d.state.lock().unwrap().clone();
+            let size = |b: u64| if b >= 1 << 20 { format!("{:.0} MB", b as f64 / 1048576.0) } else { format!("{} KB", b.div_ceil(1024)) };
+            let rows: String = files
+                .iter()
+                .map(|f| {
+                    let (what, _) = describe(&f.name);
+                    format!("<li><a href=\"/downloads/{n}\" download>{n}</a> <span class=s>{sz}</span><br><span class=s>{w}</span></li>", n = esc(&f.name), sz = size(f.size), w = esc(what))
+                })
+                .collect();
+            let state = if files.is_empty() && m.error.is_empty() {
+                "<p>Fetching the files from GitHub… (big files take a few minutes; reload in a moment)</p>".to_string()
+            } else if !m.error.is_empty() {
+                format!("<p class=e>Last check: {}</p>", esc(&m.error))
+            } else {
+                String::new()
+            };
+            let body = format!(
+                "<h1>Get Pinboard</h1><p class=s>The latest builds of <b>{repo}</b> ({tag}{commit}), mirrored on this server, so they download fast, at home even over your own network.</p>\
+                 {state}<ul class=dl>{rows}</ul>\
+                 <p class=s>Android: allow installing from your browser when asked. Linux: <code>sudo dpkg -i pinboard_*_amd64.deb</code>.</p>",
+                repo = esc(&m.repo),
+                tag = esc(&m.tag),
+                commit = if m.commit.is_empty() { String::new() } else { format!(", {}", esc(&m.commit[..m.commit.len().min(7)])) },
+            );
+            return page(200, "Get Pinboard", &body);
+        }
+        if !safe_name(&name) {
+            return error(404, "no such file");
+        }
+        let Some(f) = d.ready().into_iter().find(|f| f.name == name) else {
+            return error(404, "no such file (yet)");
+        };
+        match fs::File::open(d.dir.join(&f.name)) {
+            Ok(file) => {
+                let (_, ctype) = describe(&f.name);
+                Response::new(StatusCode(200), vec![header("Content-Type", ctype)], Box::new(file) as Box<dyn Read + Send>, Some(f.size as usize), None)
+                    .with_header(header("Content-Disposition", &format!("attachment; filename=\"{}\"", f.name)))
+                    .with_header(header("Cache-Control", "no-cache"))
+            }
+            Err(_) => error(404, "no such file"),
+        }
+    }
+
     /// MCP over HTTP: JSON-RPC messages in, JSON answers out. Needs an OAuth access token (the
     /// claude.ai connector) or a device token. The tools see only boards shared with AI.
     fn mcp(&self, req: &mut Request, base: &str) -> Reply {
@@ -454,6 +511,11 @@ impl Server {
             return;
         }
 
+        if path == "/downloads" || path.starts_with("/downloads/") {
+            let r = self.download(&method, &path);
+            let _ = req.respond(r);
+            return;
+        }
         if let Some(r) = self.connector(&mut req, &method, &path, &url) {
             let _ = req.respond(r);
             return;
