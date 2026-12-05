@@ -258,7 +258,7 @@ fn run(cli: Cli) -> Result<(), String> {
                 let id = s.resolve(Some(&board)).map_err(|e| e.to_string())?;
                 let (b, _) = s
                     .update(&id, |b| {
-                        b.ai_share = share;
+                        b.set_ai_share(share);
                         Ok(())
                     })
                     .map_err(|e| e.to_string())?;

@@ -75,6 +75,36 @@ pub const FOLDER_BAR: f64 = 34.0;
 /// Pushpin colours (also usable as tags).
 pub const COLORS: [&str; 6] = ["red", "blue", "green", "yellow", "purple", "grey"];
 
+/// Of two versions of the same pin, the one changed last (ties: a fixed, content-based choice, so
+/// every device picks the same one).
+fn newer_pin<'a>(a: &'a Pin, b: &'a Pin) -> &'a Pin {
+    if b.updated != a.updated {
+        return if b.updated > a.updated { b } else { a };
+    }
+    let (ja, jb) = (serde_json::to_string(a).unwrap_or_default(), serde_json::to_string(b).unwrap_or_default());
+    if jb > ja { b } else { a }
+}
+
+/// Three random-ish base-36 characters for new ids (no extra dependency: time, process and a counter, hashed).
+fn random_tail() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0);
+    let mut h: u64 = 0xcbf29ce484222325;
+    for v in [nanos, u64::from(std::process::id()), COUNTER.fetch_add(1, Ordering::Relaxed)] {
+        for b in v.to_le_bytes() {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x100000001b3);
+        }
+    }
+    let digits = b"0123456789abcdefghijklmnopqrstuvwxyz";
+    (0..3).map(|i| digits[((h >> (i * 8)) % 36) as usize] as char).collect()
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
+}
+
 fn is_false(b: &bool) -> bool {
     !*b
 }
@@ -219,6 +249,9 @@ pub struct Edge {
     pub to: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
+    /// Last change (ms), for syncing between devices.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub updated: u64,
 }
 
 /// One board: what `board.json` holds.
@@ -242,6 +275,13 @@ pub struct Board {
     /// Whether AI assistants (the MCP server) may see this board at all. Off by default.
     #[serde(default, skip_serializing_if = "is_false")]
     pub ai_share: bool,
+    /// When the name or ai_share last changed (ms), for syncing.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub meta_updated: u64,
+    /// Removed pins and lines: id -> when (ms). Syncing uses these so a removal on one device
+    /// isn't undone by an older copy from another; old ones are dropped after a while.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub deleted: std::collections::BTreeMap<String, u64>,
 }
 
 fn one() -> u64 {
@@ -325,13 +365,33 @@ impl Board {
             edges: Vec::new(),
             next: 1,
             ai_share: false,
+            meta_updated: 0,
+            deleted: Default::default(),
         }
     }
 
+    /// A new pin / line id: a counter plus a short random tail (`p15k3x`), so pins made on two
+    /// devices while they were offline don't get the same id.
     fn next_id(&mut self, prefix: &str) -> String {
-        let id = format!("{prefix}{}", self.next);
-        self.next += 1;
-        id
+        loop {
+            let id = format!("{prefix}{}{}", self.next, random_tail());
+            self.next += 1;
+            if !self.pins.iter().any(|p| p.id == id) && !self.edges.iter().any(|e| e.id == id) && !self.deleted.contains_key(&id) {
+                return id;
+            }
+        }
+    }
+
+    /// Renames the board (and notes when, for syncing).
+    pub fn set_name(&mut self, name: &str) {
+        self.name = name.trim().to_string();
+        self.meta_updated = now_ms();
+    }
+
+    /// Shares the board with AI assistants or stops sharing it (and notes when, for syncing).
+    pub fn set_ai_share(&mut self, share: bool) {
+        self.ai_share = share;
+        self.meta_updated = now_ms();
     }
 
     pub fn pin(&self, id: &str) -> Option<&Pin> {
@@ -532,12 +592,16 @@ impl Board {
     fn grow_folder(&mut self, folder: &str) {
         let kids: Vec<Rect> = self.pins.iter().filter(|p| p.parent.as_deref() == Some(folder)).map(|p| p.rect()).collect();
         if let Ok(f) = self.pin_mut(folder) {
+            let (w0, h0) = (f.w, f.h);
             let mut h = f.h.unwrap_or(FOLDER_H);
             for k in &kids {
                 f.w = f.w.max(k.x + k.w + 16.0 - f.x);
                 h = h.max(k.y + k.h + 16.0 - f.y);
             }
             f.h = Some(h);
+            if f.w != w0 || f.h != h0 {
+                f.updated = now_ms();
+            }
         }
     }
 
@@ -593,6 +657,7 @@ impl Board {
                 if let Ok(k) = self.pin_mut(&kid) {
                     k.x += dx;
                     k.y += dy;
+                    k.updated = now_ms();
                 }
             }
         }
@@ -655,6 +720,7 @@ impl Board {
                 if let Ok(k) = self.pin_mut(&kid) {
                     k.x += dx;
                     k.y += dy;
+                    k.updated = now_ms();
                 }
             }
         }
@@ -701,6 +767,7 @@ impl Board {
             let p = self.pin_mut(id)?;
             p.parent = Some(folder.id.clone());
             p.inbox = false;
+            p.updated = now_ms();
         }
         Ok(self.pin(&folder.id).cloned().expect("folder exists"))
     }
@@ -709,10 +776,16 @@ impl Board {
     pub fn remove_pin(&mut self, id: &str) -> Result<Pin> {
         let idx = self.pins.iter().position(|p| p.id == id).ok_or_else(|| Error(format!("no pin '{id}'")))?;
         let gone = self.pins.remove(idx);
+        let now = now_ms();
         if gone.kind == Kind::Folder {
             for p in self.pins.iter_mut().filter(|p| p.parent.as_deref() == Some(id)) {
                 p.parent = gone.parent.clone();
+                p.updated = now;
             }
+        }
+        self.deleted.insert(gone.id.clone(), now);
+        for e in self.edges.iter().filter(|e| e.from == id || e.to == id) {
+            self.deleted.insert(e.id.clone(), now);
         }
         self.edges.retain(|e| e.from != id && e.to != id);
         Ok(gone)
@@ -730,12 +803,13 @@ impl Board {
         let given = label.is_some();
         let label = label.and_then(opt);
         if let Some(e) = self.edges.iter_mut().find(|e| (e.from == a && e.to == b) || (e.from == b && e.to == a)) {
-            if given {
+            if given && e.label != label {
                 e.label = label;
+                e.updated = now_ms();
             }
             return Ok(e.clone());
         }
-        let edge = Edge { id: self.next_id("e"), from: a, to: b, label };
+        let edge = Edge { id: self.next_id("e"), from: a, to: b, label, updated: now_ms() };
         self.edges.push(edge.clone());
         Ok(edge)
     }
@@ -751,7 +825,11 @@ impl Board {
             }
         };
         match idx {
-            Some(i) => Ok(self.edges.remove(i)),
+            Some(i) => {
+                let e = self.edges.remove(i);
+                self.deleted.insert(e.id.clone(), now_ms());
+                Ok(e)
+            }
             None => err("no such line"),
         }
     }
@@ -761,21 +839,112 @@ impl Board {
     /// `drop_edges` are removed. Only the named ids are touched, so changes made meanwhile to
     /// other pins (by the CLI or Claude) stay.
     pub fn put_back(&mut self, pins: Vec<Pin>, drop_pins: &[String], edges: Vec<Edge>, drop_edges: &[String]) {
+        // An undo is a new change: stamp it now, or syncing would take the older copy elsewhere as newer.
+        let now = now_ms();
+        for e in self.edges.iter().filter(|e| drop_edges.contains(&e.id) || drop_pins.contains(&e.from) || drop_pins.contains(&e.to)) {
+            self.deleted.insert(e.id.clone(), now);
+        }
+        for p in self.pins.iter().filter(|p| drop_pins.contains(&p.id)) {
+            self.deleted.insert(p.id.clone(), now);
+        }
         self.pins.retain(|p| !drop_pins.contains(&p.id));
         self.edges.retain(|e| !drop_edges.contains(&e.id) && !drop_pins.contains(&e.from) && !drop_pins.contains(&e.to));
-        for p in pins {
+        for mut p in pins {
+            p.updated = now;
+            self.deleted.remove(&p.id);
             match self.pins.iter_mut().find(|x| x.id == p.id) {
                 Some(x) => *x = p,
                 None => self.pins.push(p),
             }
         }
-        for e in edges {
+        for mut e in edges {
+            e.updated = now;
+            self.deleted.remove(&e.id);
             match self.edges.iter_mut().find(|x| x.id == e.id) {
                 Some(x) => *x = e,
                 None => self.edges.push(e),
             }
         }
         self.repair();
+    }
+
+    /// Takes in another copy of this board (from the server or another device): for every pin and
+    /// line the newer change wins, a removal counts as a change, and the result is the same whichever
+    /// copy merges into which. Device clocks decide "newer", so they should be roughly right.
+    pub fn merge(&mut self, other: &Board) {
+        // Removals: keep the latest time each id was removed.
+        for (id, t) in &other.deleted {
+            let e = self.deleted.entry(id.clone()).or_insert(0);
+            *e = (*e).max(*t);
+        }
+        let mine: std::collections::HashMap<String, Pin> = self.pins.drain(..).map(|p| (p.id.clone(), p)).collect();
+        let theirs: std::collections::HashMap<&str, &Pin> = other.pins.iter().map(|p| (p.id.as_str(), p)).collect();
+        let mut ids: Vec<&str> = mine.keys().map(String::as_str).chain(theirs.keys().copied()).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        let mut pins = Vec::with_capacity(ids.len());
+        for id in ids {
+            let pick = match (mine.get(id), theirs.get(id)) {
+                (Some(a), Some(b)) => newer_pin(a, b).clone(),
+                (Some(a), None) => a.clone(),
+                (None, Some(b)) => (*b).clone(),
+                (None, None) => continue,
+            };
+            if self.deleted.get(id).is_some_and(|&t| t >= pick.updated) {
+                continue;
+            }
+            self.deleted.remove(id);
+            pins.push(pick);
+        }
+        // Keep the usual order (by creation), so files and rendering stay stable.
+        pins.sort_by(|a, b| a.created.cmp(&b.created).then_with(|| a.id.cmp(&b.id)));
+        self.pins = pins;
+
+        let mine: std::collections::HashMap<String, Edge> = self.edges.drain(..).map(|e| (e.id.clone(), e)).collect();
+        let theirs: std::collections::HashMap<&str, &Edge> = other.edges.iter().map(|e| (e.id.as_str(), e)).collect();
+        let mut ids: Vec<&str> = mine.keys().map(String::as_str).chain(theirs.keys().copied()).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        let mut edges = Vec::with_capacity(ids.len());
+        for id in ids {
+            let pick = match (mine.get(id), theirs.get(id)) {
+                (Some(a), Some(b)) => {
+                    if (b.updated, serde_json::to_string(b).unwrap_or_default()) > (a.updated, serde_json::to_string(a).unwrap_or_default()) { (*b).clone() } else { a.clone() }
+                }
+                (Some(a), None) => a.clone(),
+                (None, Some(b)) => (*b).clone(),
+                (None, None) => continue,
+            };
+            if self.deleted.get(id).is_some_and(|&t| t >= pick.updated) {
+                continue;
+            }
+            self.deleted.remove(id);
+            edges.push(pick);
+        }
+        self.edges = edges;
+        // The same line twice (made on two devices): keep one.
+        let mut seen = std::collections::HashSet::new();
+        self.edges.retain(|e| {
+            let key = if e.from < e.to { (e.from.clone(), e.to.clone()) } else { (e.to.clone(), e.from.clone()) };
+            seen.insert(key)
+        });
+
+        if (other.meta_updated, &other.name) > (self.meta_updated, &self.name) {
+            self.name = other.name.clone();
+            self.ai_share = other.ai_share;
+            self.meta_updated = other.meta_updated;
+        }
+        self.next = self.next.max(other.next);
+        self.created = self.created.min(other.created);
+        self.updated = self.updated.max(other.updated);
+        self.repair();
+    }
+
+    /// Forgets removals older than `max_age_ms` (a device offline for longer than that could bring
+    /// such a pin back).
+    pub fn prune_deleted(&mut self, max_age_ms: u64) {
+        let cutoff = now_ms().saturating_sub(max_age_ms);
+        self.deleted.retain(|_, t| *t >= cutoff);
     }
 
     /// Sets what AI assistants may do with a pin (the user's choice; the MCP server never calls this).

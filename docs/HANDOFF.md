@@ -241,6 +241,13 @@ Not tested yet (good first jobs on the new PC):
 22. Board folder setting: `~/.config/pinboard/location` (one line), read by `Store::default_root` after
     `$PINBOARD_DIR`; Settings → Board folder writes it (optionally copying boards, existing ones kept) and
     restarts the app. Tested in the real app with temporary XDG folders: restart, copy, `pin path` follows.
+23. Sync foundation (#12 step 1): `Board::merge` (per pin / line, newer `updated` wins, ties by content
+    so every device picks the same; removals are tombstones in `Board.deleted` (id → ms), pruned with
+    `prune_deleted`; name + ai_share by `meta_updated` via `set_name` / `set_ai_share`; duplicate lines
+    collapse). Every change stamps `updated` on what it touches (incl. a folder's pins moving along,
+    `grow_folder`, kids leaving a removed folder); undo/redo (`put_back`) stamps "now". New ids get a
+    random tail (`p15k3x`) so offline devices don't collide; pictures are named `<stem>-<fingerprint>.<ext>`.
+    Merge is order-independent and idempotent (tests). Device clocks decide "newer".
 13. ~~All dialogs were invisible~~ (7.css hides `.window[role=dialog]` unless it's the URL `:target`, and
     its selector beat `.pb-dialog`): fixed. Link, File, Folder, Edit, Rename, Delete… dialogs show again.
     If the user's installed 0.1.0 build has no dialogs, that's why.

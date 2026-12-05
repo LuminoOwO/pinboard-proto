@@ -284,7 +284,7 @@ impl Store {
             return err("a board needs a name");
         }
         Ok(self.update(id, |b| {
-            b.name = name;
+            b.set_name(&name);
             Ok(())
         })?
         .0)
@@ -325,13 +325,12 @@ impl Store {
             .unwrap_or_else(|| "picture".into());
         let dir = self.assets_dir(id);
         fs::create_dir_all(&dir)?;
-        let mut name = format!("{stem}.{ext}");
-        let mut n = 2;
-        while dir.join(&name).exists() {
-            name = format!("{stem}-{n}.{ext}");
-            n += 1;
+        // The name carries a fingerprint of the content: two devices adding different pictures
+        // called "photo.png" can't clash when they sync, and the same picture twice is stored once.
+        let name = format!("{stem}-{}.{ext}", fingerprint(bytes));
+        if !dir.join(&name).exists() {
+            write_atomic(&dir.join(&name), bytes)?;
         }
-        write_atomic(&dir.join(&name), bytes)?;
         Ok(name)
     }
 
@@ -403,6 +402,16 @@ pub fn picture_ext(b: &[u8]) -> Option<&'static str> {
 }
 
 /// Writes through a temporary file and renames, so readers never see half a file.
+/// 8 hex characters of FNV-1a over the bytes (names, not security).
+fn fingerprint(bytes: &[u8]) -> String {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in bytes {
+        h ^= u64::from(*b);
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    format!("{:08x}", (h >> 32) as u32 ^ h as u32)
+}
+
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     let dir = path.parent().ok_or_else(|| Error("bad path".into()))?;
     fs::create_dir_all(dir)?;
@@ -502,29 +511,33 @@ mod tests {
                 Ok(())
             })
             .unwrap();
+        let (p1, p2) = (before.pins[0].id.clone(), before.pins[1].id.clone());
         // The app's change: move p1, relabel nothing, remove the line, add a pin.
         let (after, _) = s
             .update(&id, |b| {
-                b.move_pin("p1", 900.0, 900.0)?;
-                b.disconnect("p1", Some("p2"))?;
+                b.move_pin(&p1, 900.0, 900.0)?;
+                b.disconnect(&p1, Some(&p2))?;
                 b.add_pin(note("new"))?;
                 Ok(())
             })
             .unwrap();
         let added = after.pins.iter().find(|p| p.text == "new").unwrap().id.clone();
         // Meanwhile the CLI edits p2.
-        s.update(&id, |b| b.update_pin("p2", PinPatch { text: Some("switch, 24 ports".into()), ..Default::default() }).map(|_| ())).unwrap();
+        s.update(&id, |b| b.update_pin(&p2, PinPatch { text: Some("switch, 24 ports".into()), ..Default::default() }).map(|_| ())).unwrap();
         // Undo: the old p1 and the line back, the new pin gone.
         let (b, _) = s
             .update(&id, |b| {
-                b.put_back(vec![before.pin("p1").unwrap().clone()], &[added.clone()], before.edges.clone(), &[]);
+                b.put_back(vec![before.pin(&p1).unwrap().clone()], &[added.clone()], before.edges.clone(), &[]);
                 Ok(())
             })
             .unwrap();
-        assert_eq!(b.pin("p1").unwrap().x, before.pin("p1").unwrap().x);
-        assert_eq!(b.edges, before.edges);
+        assert_eq!(b.pin(&p1).unwrap().x, before.pin(&p1).unwrap().x);
+        // The line is back (stamped with the time of the undo, so syncing treats the undo as new).
+        let strip = |es: &[Edge]| es.iter().map(|e| (e.id.clone(), e.from.clone(), e.to.clone(), e.label.clone())).collect::<Vec<_>>();
+        assert_eq!(strip(&b.edges), strip(&before.edges));
         assert!(b.pin(&added).is_none());
-        assert_eq!(b.pin("p2").unwrap().text, "switch, 24 ports");
+        assert!(b.deleted.contains_key(&added), "the undone pin is remembered as removed");
+        assert_eq!(b.pin(&p2).unwrap().text, "switch, 24 ports");
         // Redo brings the same pin (same id) back.
         let (b, _) = s
             .update(&id, |b| {
@@ -536,20 +549,131 @@ mod tests {
         assert!(b.edges.is_empty());
     }
 
+    /// Two copies of the same board, as two devices would have them after syncing once.
+    fn twins() -> (Board, Board) {
+        let mut a = Board::new("ideas", "Ideas");
+        a.add_pin(NewPin { x: Some(0.0), y: Some(0.0), ..note("shared note") }).unwrap();
+        (a.clone(), a)
+    }
+
+    fn content(b: &Board) -> String {
+        let mut b = b.clone();
+        b.rev = 0;
+        b.updated = 0;
+        serde_json::to_string(&b).unwrap()
+    }
+
+    #[test]
+    fn merge_keeps_pins_added_on_both_devices() {
+        let (mut a, mut b) = twins();
+        let pa = a.add_pin(NewPin { x: Some(0.0), y: Some(200.0), ..note("from the phone") }).unwrap();
+        let pb = b.add_pin(NewPin { x: Some(300.0), y: Some(200.0), ..note("from the PC") }).unwrap();
+        assert_ne!(pa.id, pb.id, "pins made offline on two devices get different ids");
+        let (mut ab, mut ba) = (a.clone(), b.clone());
+        ab.merge(&b);
+        ba.merge(&a);
+        assert_eq!(ab.pins.len(), 3);
+        assert_eq!(content(&ab), content(&ba), "the same result whichever merges into which");
+        let again = { let mut x = ab.clone(); x.merge(&ba); x };
+        assert_eq!(content(&again), content(&ab), "merging again changes nothing");
+    }
+
+    #[test]
+    fn merge_newer_edit_wins_and_removals_count() {
+        let (mut a, mut b) = twins();
+        let id = a.pins[0].id.clone();
+        a.update_pin(&id, PinPatch { text: Some("older edit".into()), ..Default::default() }).unwrap();
+        a.pins[0].updated = 1_000;
+        b.update_pin(&id, PinPatch { text: Some("newer edit".into()), ..Default::default() }).unwrap();
+        b.pins[0].updated = 2_000;
+        let mut m = a.clone();
+        m.merge(&b);
+        assert_eq!(m.pin(&id).unwrap().text, "newer edit");
+
+        // Removed on one device after the other device's last edit: gone.
+        let (mut a, mut b) = twins();
+        let id = a.pins[0].id.clone();
+        b.update_pin(&id, PinPatch { text: Some("edited earlier".into()), ..Default::default() }).unwrap();
+        b.pins[0].updated = 1_000;
+        a.remove_pin(&id).unwrap();
+        let mut m = b.clone();
+        m.merge(&a);
+        assert!(m.pin(&id).is_none(), "a newer removal wins over an older edit");
+        // Edited after the removal: it stays.
+        let (mut a, mut b) = twins();
+        let id = a.pins[0].id.clone();
+        a.remove_pin(&id).unwrap();
+        a.deleted.insert(id.clone(), 1_000);
+        b.update_pin(&id, PinPatch { text: Some("edited later".into()), ..Default::default() }).unwrap();
+        let mut m = a.clone();
+        m.merge(&b);
+        assert_eq!(m.pin(&id).unwrap().text, "edited later", "an edit made after the removal keeps the pin");
+    }
+
+    #[test]
+    fn merge_lines_names_and_folders() {
+        let (mut a, mut b) = twins();
+        let first = a.pins[0].id.clone();
+        let other = a.add_pin(NewPin { x: Some(400.0), y: Some(0.0), ..note("second") }).unwrap().id;
+        b.merge(&a);
+        // A line made on one device, removed later on the other.
+        let e = a.connect(&first, &other, Some("see also".into())).unwrap();
+        b.merge(&a);
+        assert_eq!(b.edges.len(), 1);
+        b.disconnect(&e.id, None).unwrap();
+        a.merge(&b);
+        assert!(a.edges.is_empty(), "the removal reaches the other copy");
+        // The same line made on both: one line.
+        let (mut x, mut y) = (a.clone(), a.clone());
+        x.connect(&first, &other, None).unwrap();
+        y.connect(&other, &first, None).unwrap();
+        x.merge(&y);
+        assert_eq!(x.edges.len(), 1);
+        // A rename on one device, sharing on the other: the later one wins.
+        a.set_name("Old name");
+        a.meta_updated = 1_000;
+        b.set_name("New name");
+        a.merge(&b);
+        assert_eq!(a.name, "New name");
+        // A folder moved on one device takes its pins along on the other.
+        let (mut c, mut d) = twins();
+        let f = c.make_folder("Box", &[c.pins[0].id.clone()], None).unwrap();
+        d.merge(&c);
+        let kid = d.pins.iter().find(|p| p.parent.as_deref() == Some(&f.id)).unwrap().id.clone();
+        let kx = d.pin(&kid).unwrap().x;
+        c.move_pin(&f.id, f.x + 500.0, f.y).unwrap();
+        d.merge(&c);
+        assert_eq!(d.pin(&kid).unwrap().x, kx + 500.0, "the folder's pins moved along");
+    }
+
+    #[test]
+    fn pictures_get_content_based_names() {
+        let (_d, s) = store();
+        let id = s.resolve(None).unwrap();
+        let png = |n: u8| { let mut v = b"\x89PNG\r\n\x1a\n".to_vec(); v.push(n); v };
+        let a = s.import_asset(&id, "photo.png", &png(1)).unwrap();
+        let b = s.import_asset(&id, "photo.png", &png(2)).unwrap();
+        let c = s.import_asset(&id, "copy.png", &png(1)).unwrap();
+        assert_ne!(a, b, "different pictures with the same name don't clash");
+        assert!(a.starts_with("photo-") && a.ends_with(".png"), "{a}");
+        assert_eq!(fs::read_dir(s.assets_dir(&id)).unwrap().count(), 3);
+        assert_ne!(a, c);
+        assert_eq!(s.import_asset(&id, "photo.png", &png(1)).unwrap(), a, "the same picture again: the same file");
+    }
+
     #[test]
     fn a_line_label_can_be_changed_and_removed() {
         let (_d, s) = store();
         let id = s.resolve(None).unwrap();
         let (b, _) = s
             .update(&id, |b| {
-                b.add_pin(note("a"))?;
-                b.add_pin(note("b"))?;
-                b.connect("p1", "p2", Some("first".into()))?;
-                b.connect("p1", "p2", None)?; // no label given: kept
+                let (p1, p2) = (b.add_pin(note("a"))?.id, b.add_pin(note("b"))?.id);
+                b.connect(&p1, &p2, Some("first".into()))?;
+                b.connect(&p1, &p2, None)?; // no label given: kept
                 assert_eq!(b.edges[0].label.as_deref(), Some("first"));
-                b.connect("p2", "p1", Some("second".into()))?;
+                b.connect(&p2, &p1, Some("second".into()))?;
                 assert_eq!(b.edges[0].label.as_deref(), Some("second"));
-                b.connect("p1", "p2", Some("  ".into()))?; // empty: removed
+                b.connect(&p1, &p2, Some("  ".into()))?; // empty: removed
                 Ok(())
             })
             .unwrap();
@@ -609,9 +733,9 @@ mod tests {
         let id = s.resolve(None).unwrap();
         let png = [0x89, b'P', b'N', b'G', 0, 0, 0, 0];
         let a = s.import_asset(&id, "Sky Moodboard.PNG", &png).unwrap();
-        assert_eq!(a, "sky-moodboard.png");
+        assert!(a.starts_with("sky-moodboard-") && a.ends_with(".png"), "{a}");
         let a2 = s.import_asset(&id, "Sky Moodboard.PNG", &png).unwrap();
-        assert_eq!(a2, "sky-moodboard-2.png");
+        assert_eq!(a2, a, "the same picture again is the same file");
         s.update(&id, |b| b.add_pin(NewPin { kind: Some(Kind::Image), asset: Some(a), ..Default::default() })).unwrap();
         assert_eq!(s.search("moodboard", None).unwrap().len(), 1);
         assert!(s.import_asset(&id, "x", &[]).is_err());

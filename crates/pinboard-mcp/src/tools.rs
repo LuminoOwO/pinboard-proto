@@ -414,7 +414,7 @@ pub fn call(store: &Store, name: &str, a: &Value) -> Result<Value, String> {
             // A board Claude makes is shared with AI from the start (the user can turn it off).
             let made = store.create(req(a, "name")?).map_err(e)?;
             let (b, _) = store.update(&made.id, |b| {
-                b.ai_share = true;
+                b.set_ai_share(true);
                 Ok(())
             }).map_err(e)?;
             Ok(json!({"id": b.id, "name": b.name, "note": "Shared with AI assistants (the user can change that in Pinboard)."}))
@@ -432,7 +432,7 @@ mod tests {
         let st = Store::open(d.path()).unwrap();
         let id = st.resolve(None).unwrap();
         st.update(&id, |b| {
-            b.ai_share = true;
+            b.set_ai_share(true);
             Ok(())
         })
         .unwrap();

@@ -343,7 +343,7 @@ fn engine() -> &'static str {
 #[tauri::command]
 fn set_board_ai(app: State<App>, board: String, share: bool) -> Res<Change> {
     change(&app, &board, |b| {
-        b.ai_share = share;
+        b.set_ai_share(share);
         Ok(None)
     })
 }
