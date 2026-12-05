@@ -286,6 +286,14 @@ impl Server {
     /// The claude.ai connector: OAuth discovery and endpoints, and MCP over HTTP at /mcp.
     /// `None`: not one of these paths.
     fn connector(&self, req: &mut Request, method: &Method, path: &str, url: &str) -> Option<Reply> {
+        let ua = Self::header(req, "User-Agent").unwrap_or("-").chars().take(80).collect::<String>();
+        let r = self.connector_inner(req, method, path, url)?;
+        // One line per connector request (never tokens or bodies), for `podman logs`.
+        eprintln!("connector: {method} {path} -> {} ({ua})", r.status_code().0);
+        Some(r)
+    }
+
+    fn connector_inner(&self, req: &mut Request, method: &Method, path: &str, url: &str) -> Option<Reply> {
         let base = Self::base(req);
         let no_store = |r: Reply| r.with_header(header("Cache-Control", "no-store"));
         Some(match (method, path) {
@@ -311,15 +319,25 @@ impl Server {
             (Method::Post, "/oauth/register") => match Self::body_json(req) {
                 Ok(v) => match self.oauth.register(&v) {
                     Ok(out) => no_store(json_reply(201, &out)),
-                    Err((code, e)) => json_reply(code, &e),
+                    Err((code, e)) => {
+                        // Client metadata holds no secrets: log it, so a refusal can be understood.
+                        eprintln!("connector: registration refused: {} (request: {v})", e["error_description"]);
+                        json_reply(code, &e)
+                    }
                 },
-                Err(r) => r,
+                Err(r) => {
+                    eprintln!("connector: registration with a body that isn't JSON");
+                    r
+                }
             },
             (Method::Get, "/oauth/authorize") => {
                 let q = oauth::parse_form(url.split_once('?').map(|x| x.1).unwrap_or(""));
                 match self.oauth.begin(&q) {
                     Ok((id, p)) => approve_page(&id, &p, None),
-                    Err(e) => message_page(400, "Can't connect", &e),
+                    Err(e) => {
+                        eprintln!("connector: authorization refused: {e}");
+                        message_page(400, "Can't connect", &e)
+                    }
                 }
             }
             (Method::Post, "/oauth/authorize") => {
@@ -366,7 +384,10 @@ impl Server {
                 let basic = oauth::basic_auth(Self::header(req, "Authorization"));
                 match self.oauth.token(&f, basic) {
                     Ok(v) => no_store(json_reply(200, &v)),
-                    Err((code, e)) => no_store(json_reply(code, &e)),
+                    Err((code, e)) => {
+                        eprintln!("connector: token refused: {} ({})", e["error_description"], f.get("grant_type").map(String::as_str).unwrap_or("no grant_type"));
+                        no_store(json_reply(code, &e))
+                    }
                 }
             }
             (Method::Post, "/mcp") => self.mcp(req, &base),
