@@ -65,7 +65,7 @@ other AI apps, what the AI can see, things to try, troubleshooting).
 list and read boards, search pins, pin, unpin, move, connect, make folders and fold them.
 
 **Nothing is shared by default.** An AI assistant only sees boards you share with it:
-the **AI** button next to the board name, or the AI checkbox in the Boards panel
+tick **AI** next to the board in the Boards panel
 (`pin board share <board> on|off` in a terminal). On a shared board, a pin's or folder's
 right-click menu sets what AI may do with it (a folder's choice covers everything inside):
 

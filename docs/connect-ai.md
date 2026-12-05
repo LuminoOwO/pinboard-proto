@@ -90,8 +90,8 @@ it isn't needed: `pinboard-mcp` uses the folder chosen in Pinboard's
 
 Out of the box the AI sees **nothing**. In Pinboard:
 
-- **Share a board:** click the **AI** button next to the board name (or tick **AI** next
-  to a board in the Boards panel). Click again to stop sharing.
+- **Share a board:** open the **Boards** panel and tick **AI** next to the board. Untick it
+  to stop sharing.
 - **Protect a pin or folder** on a shared board: right-click it → **AI access**:
   - **AI can read and change it**: the normal setting.
   - **AI can only read it**: the AI can look, but not edit, move, remove or tie strings

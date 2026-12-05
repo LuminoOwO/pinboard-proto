@@ -47,7 +47,6 @@ app.innerHTML = `
 <div class="hud hud-tl">
   <button id="b-boards" title="Switch boards">${icons.boards}<span>Boards</span></button>
   <h1 id="board-name" title="Click to rename"></h1>
-  <button id="b-ai" aria-pressed="false" title="Share this board with AI assistants (MCP)">${icons.ai}<span>AI</span></button>
 </div>
 <div class="hud hud-tr">
   <button id="b-note" title="New note (N)">${icons.note}<span>Note</span></button>
@@ -71,7 +70,6 @@ app.innerHTML = `
   <button id="z-in" title="Zoom in" aria-label="Zoom in">+</button>
   <button id="z-fit" title="Show everything" aria-label="Show everything">${icons.fit}</button>
 </div>
-<div id="hint-connect" class="hud hint" hidden>Click a pin, then the pin to tie it to (two pins that are already tied: cuts the string). <button id="b-connect-done">Done</button></div>
 <div id="empty" class="hud" hidden><div><b>An empty board</b>Press <b style="display:inline;font-size:inherit">N</b> for a note, paste a link or picture, drop files here, or right-click the cork.</div></div>
 <div id="drop-hint" hidden><div>Drop to pin here</div></div>
 <input id="file-image" type="file" accept="image/*" multiple hidden />
@@ -286,10 +284,6 @@ function render() {
   const b = S.board;
   if (!b) return;
   $("board-name").textContent = b.name;
-  $("b-ai").setAttribute("aria-pressed", String(!!b.ai_share));
-  $("b-ai").title = b.ai_share
-    ? "Shared with AI assistants (MCP): they can see this board, except hidden pins. Click to stop sharing."
-    : "Not shared with AI assistants. Click to share this board with them (MCP).";
   document.title = `${b.name} — Pinboard`;
   const keep = new Set<string>();
   const vis = b.pins.filter((p) => !p.inbox && !hidden(p));
@@ -868,7 +862,7 @@ function aiItems(id: string) {
     label: `${cur === rule ? "✓ " : ""}${label}`,
     icon,
     run: () => run(() => api.setAi(S.board!.id, ids, rule)).then(() => {
-      if (!shared && rule !== "open") toast("Saved. This board isn't shared with AI at all right now (AI button, top left).");
+      if (!shared && rule !== "open") toast("Saved. This board isn't shared with AI at all right now (Boards panel → AI).");
     }),
   });
   return [
@@ -938,14 +932,13 @@ function startConnect(from?: string) {
   S.connect = true;
   S.connectFrom = from ?? null;
   $("b-connect").setAttribute("aria-pressed", "true");
-  $("hint-connect").hidden = false;
+  if (!from) toast(`${touchUi() ? "Tap" : "Click"} two pins to tie them (tied already: cuts the string). String again to finish.`);
   render();
 }
 function stopConnect() {
   S.connect = false;
   S.connectFrom = null;
   $("b-connect").setAttribute("aria-pressed", "false");
-  $("hint-connect").hidden = true;
   render();
 }
 function connectClick(id: string) {
@@ -1992,6 +1985,27 @@ document.querySelectorAll<HTMLElement>("[data-sm]").forEach((b) =>
   ),
 );
 $("b-settings").addEventListener("click", () => showSettings());
+// Phones: theme + settings sit in the top bar's right corner; the bottom toolbar and the
+// strings/fit group next to it keep the same height.
+const touchUi = () => matchMedia("(pointer: coarse)").matches;
+{
+  const phone = matchMedia("(max-width: 560px)");
+  const tl = document.querySelector<HTMLElement>(".hud-tl")!, tr = document.querySelector<HTMLElement>(".hud-tr")!, br = document.querySelector<HTMLElement>(".hud-br")!;
+  const place = () => {
+    const into = phone.matches ? tl : tr;
+    into.append($("b-theme"), $("b-settings"));
+    sizes();
+  };
+  const sizes = () => {
+    document.documentElement.style.setProperty("--br-w", `${br.offsetWidth}px`);
+    document.documentElement.style.setProperty("--tr-h", `${tr.offsetHeight}px`);
+  };
+  phone.addEventListener("change", place);
+  new ResizeObserver(sizes).observe(tr);
+  new ResizeObserver(sizes).observe(br);
+  place();
+}
+
 // The sync state as a dot on the ⚙ button (desktop and phone app, when syncing is set up).
 function startSyncDot() {
   const dot = h("i", { class: "sync-dot", hidden: "" });
@@ -2004,7 +2018,6 @@ function startSyncDot() {
   api.syncStatus().then(showSync).catch(() => {});
   watchSync(showSync);
 }
-$("b-ai").addEventListener("click", () => S.board && setShare(S.board.id, !S.board.ai_share));
 $("b-theme").addEventListener("click", () => {
   const t: Theme = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
   document.documentElement.dataset.theme = t;
@@ -2022,7 +2035,6 @@ $("b-image").addEventListener("click", () => pickImages());
 $("b-path").addEventListener("click", () => addPath());
 $("b-folder").addEventListener("click", newFolder);
 $("b-connect").addEventListener("click", () => (S.connect ? stopConnect() : startConnect(S.selected.size === 1 ? [...S.selected][0] : undefined)));
-$("b-connect-done").addEventListener("click", stopConnect);
 $("b-tray").addEventListener("click", () => toggleTray());
 $("z-in").addEventListener("click", () => zoomAt(innerWidth / 2, innerHeight / 2, 1.25));
 $("z-out").addEventListener("click", () => zoomAt(innerWidth / 2, innerHeight / 2, 0.8));
