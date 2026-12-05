@@ -494,7 +494,7 @@ mod tests {
             let ro = b.add_pin(note("signed contract"))?;
             let secret = b.add_pin(note("bank login hint"))?;
             let inside = b.add_pin(note("inside the private folder"))?;
-            let f = b.make_folder("Private", &[inside.id.clone()], None)?;
+            let f = b.make_folder("Private", std::slice::from_ref(&inside.id), None)?;
             b.set_ai(&ro.id, AiRule::ReadOnly)?;
             b.set_ai(&secret.id, AiRule::Hidden)?;
             b.set_ai(&f.id, AiRule::Hidden)?;

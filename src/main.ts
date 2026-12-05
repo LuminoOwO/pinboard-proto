@@ -2,7 +2,7 @@ import "7.css/dist/7.css";
 import "./style.css";
 import * as apiMod from "./api";
 import { api, assetUrlNow, init, inTauri, isVideoPath, onBoardChanged, onFileDrop, onVideoProgress, pinFileUrl, type Settings } from "./api";
-import { openSettings } from "./settings";
+import { openSettings, syncLine, watchSync } from "./settings";
 import type { Board, BoardSummary, Edge, Kind, Pin } from "./types";
 import { COLORS, FOLDED_H, FOLDED_W, FOLDER_H } from "./types";
 import { icons } from "./icons";
@@ -1992,6 +1992,18 @@ document.querySelectorAll<HTMLElement>("[data-sm]").forEach((b) =>
   ),
 );
 $("b-settings").addEventListener("click", () => showSettings());
+// The sync state as a dot on the ⚙ button (desktop and phone app, when syncing is set up).
+function startSyncDot() {
+  const dot = h("i", { class: "sync-dot", hidden: "" });
+  $("b-settings").append(dot);
+  const showSync = (st: import("./api").SyncStatus) => {
+    dot.hidden = st.state === "off";
+    dot.dataset.s = st.state;
+    $("b-settings").title = st.state === "off" ? "Settings" : `Settings · ${syncLine(st)}`;
+  };
+  api.syncStatus().then(showSync).catch(() => {});
+  watchSync(showSync);
+}
 $("b-ai").addEventListener("click", () => S.board && setShare(S.board.id, !S.board.ai_share));
 $("b-theme").addEventListener("click", () => {
   const t: Theme = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
@@ -2072,5 +2084,6 @@ addEventListener("pb-reload", () => reload());
     },
     refreshBoards,
   );
+  if (!apiMod.onServer) startSyncDot();
   plane.focus();
 })();

@@ -871,6 +871,17 @@ impl Board {
     /// Takes in another copy of this board (from the server or another device): for every pin and
     /// line the newer change wins, a removal counts as a change, and the result is the same whichever
     /// copy merges into which. Device clocks decide "newer", so they should be roughly right.
+    /// The board's content without its save counters (`rev`, `updated`): equal keys mean nothing
+    /// worth saving or syncing changed.
+    pub fn content_key(&self) -> String {
+        let mut v = serde_json::to_value(self).unwrap_or_default();
+        if let Some(o) = v.as_object_mut() {
+            o.remove("rev");
+            o.remove("updated");
+        }
+        v.to_string()
+    }
+
     pub fn merge(&mut self, other: &Board) {
         // Removals: keep the latest time each id was removed.
         for (id, t) in &other.deleted {

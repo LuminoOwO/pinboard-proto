@@ -84,6 +84,7 @@ export const mockEvents = new EventTarget();
 const mockSettings = { video: { transcode: false, when: "button", cache_dir: "", keep_days: 30, max_mb: 2048, ffmpeg: "" } };
 const converted = new Set<string>();
 let mockLocation: string | null = null;
+let mockSync: import("./api").SyncStatus = { state: "off", server: "", device: "", message: "", last_ok: 0, last: null };
 
 export async function mock(cmd: string, a: Record<string, any>): Promise<unknown> {
   await new Promise((r) => setTimeout(r, 5));
@@ -181,6 +182,27 @@ export async function mock(cmd: string, a: Record<string, any>): Promise<unknown
       return { current: mockLocation ?? "~/.local/share/pinboard", chosen: mockLocation, system: "~/.local/share/pinboard", env: false };
     case "set_location":
       mockLocation = a.dir;
+      return null;
+    case "sync_status":
+      return structuredClone(mockSync);
+    case "sync_connect": {
+      // Browser preview: any address works with the token "pb_test".
+      await new Promise((r) => setTimeout(r, 150));
+      if (!String(a.server).trim()) throw "enter the server's address";
+      if (a.token !== "pb_test") throw "the server doesn't accept this device's token (removed, or mistyped)";
+      const server = String(a.server).includes("://") ? String(a.server).replace(/\/+$/, "") : `https://${String(a.server).replace(/\/+$/, "")}`;
+      mockSync = { state: "syncing", server, device: "browser preview", message: "", last_ok: 0, last: null };
+      setTimeout(() => {
+        mockSync = { ...mockSync, state: "ok", last_ok: Date.now(), last: { sent: 1, received: 2, deleted_here: 0, deleted_there: 0, pictures_up: 1, pictures_down: 3, problems: [] } };
+        mockEvents.dispatchEvent(new CustomEvent("sync-status", { detail: structuredClone(mockSync) }));
+      }, 300);
+      return structuredClone(mockSync);
+    }
+    case "sync_disconnect":
+      mockSync = { state: "off", server: "", device: "", message: "", last_ok: 0, last: null };
+      mockEvents.dispatchEvent(new CustomEvent("sync-status", { detail: structuredClone(mockSync) }));
+      return structuredClone(mockSync);
+    case "sync_now":
       return null;
     case "get_settings":
       return structuredClone(mockSettings);

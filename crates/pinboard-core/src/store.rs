@@ -193,6 +193,12 @@ impl Store {
     /// Takes in a copy of a board from another device (syncing): merged into the board with the same
     /// id (`Board::merge`), or stored as a new board when there is none yet. Returns the result.
     pub fn sync_in(&self, incoming: &Board) -> Result<Board> {
+        Ok(self.sync_in_changed(incoming)?.0)
+    }
+
+    /// `sync_in`, also telling whether the stored board changed. When the merge changes nothing,
+    /// nothing is written (no new `rev` / `updated`), so syncing an unchanged board twice is quiet.
+    pub fn sync_in_changed(&self, incoming: &Board) -> Result<(Board, bool)> {
         Self::check_id(&incoming.id)?;
         let dir = self.board_dir(&incoming.id);
         // Creating the folder decides who is first when two devices send the same new board at once.
@@ -202,7 +208,7 @@ impl Store {
             b.repair();
             fs::create_dir_all(dir.join("assets"))?;
             write_atomic(&dir.join(BOARD_FILE), &serde_json::to_vec_pretty(&b)?)?;
-            return Ok(b);
+            return Ok((b, true));
         }
         // The folder may exist while its board.json is still being written by the other side.
         for _ in 0..50 {
@@ -211,11 +217,23 @@ impl Store {
             }
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
-        Ok(self.update(&incoming.id, |b| {
-            b.merge(incoming);
-            Ok(())
-        })?
-        .0)
+        let lock = fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join(".lock"))?;
+        lock.lock_exclusive()?;
+        let result = (|| {
+            let mut board = self.load(&incoming.id)?;
+            let before = board.content_key();
+            board.merge(incoming);
+            board.repair();
+            if board.content_key() == before {
+                return Ok((board, false));
+            }
+            board.rev += 1;
+            board.updated = now_ms();
+            write_atomic(&dir.join(BOARD_FILE), &serde_json::to_vec_pretty(&board)?)?;
+            Ok((board, true))
+        })();
+        let _ = FileExt::unlock(&lock);
+        result
     }
 
     /// Makes a new board (the id comes from the name, made unique).
@@ -555,7 +573,7 @@ mod tests {
         // Undo: the old p1 and the line back, the new pin gone.
         let (b, _) = s
             .update(&id, |b| {
-                b.put_back(vec![before.pin(&p1).unwrap().clone()], &[added.clone()], before.edges.clone(), &[]);
+                b.put_back(vec![before.pin(&p1).unwrap().clone()], std::slice::from_ref(&added), before.edges.clone(), &[]);
                 Ok(())
             })
             .unwrap();
@@ -686,6 +704,9 @@ mod tests {
         s.sync_in(&a).unwrap();
         let both = s.sync_in(&b).unwrap();
         assert_eq!(both.pins.len(), 3, "both devices' new pins are on the server");
+        let (again, changed) = s.sync_in_changed(&b).unwrap();
+        assert!(!changed, "sending the same copy again changes nothing");
+        assert_eq!((again.rev, again.updated), (both.rev, both.updated), "and writes nothing");
         assert!(s.sync_in(&Board::new("../evil", "x")).is_err());
     }
 

@@ -326,8 +326,10 @@ impl Server {
                     self.unmark_deleted(id);
                 }
                 let was_new = self.store.load(id).is_err();
-                let merged = self.store.sync_in(&board).map_err(core)?;
-                self.changed(id);
+                let (merged, changed) = self.store.sync_in_changed(&board).map_err(core)?;
+                if changed {
+                    self.changed(id);
+                }
                 if was_new {
                     self.boards_changed();
                 }
@@ -338,6 +340,14 @@ impl Server {
                 self.mark_deleted(id);
                 self.boards_changed();
                 Ok(json_reply(200, &json!({})))
+            }
+            (Method::Get, ["boards", id, "assets"]) => {
+                Store::check_id(id).map_err(core)?;
+                let mut files: Vec<String> = fs::read_dir(self.store.assets_dir(id))
+                    .map(|d| d.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().to_string()).filter(|n| !n.starts_with('.') && picture_type(n).is_some()).collect())
+                    .unwrap_or_default();
+                files.sort();
+                Ok(json_reply(200, &json!({"files": files})))
             }
             (Method::Get, ["boards", id, "assets", file]) => {
                 let ctype = picture_type(file).ok_or_else(|| error(404, "not a picture"))?;
@@ -425,8 +435,8 @@ pub fn serve(server: Arc<Server>, listen: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// For tests: serves on a free port in the background and returns its address.
-#[cfg(test)]
+/// For tests: serves on a free port of 127.0.0.1 in the background and returns its address.
+#[doc(hidden)]
 pub fn spawn(server: Arc<Server>) -> String {
     let http = tiny_http::Server::http("127.0.0.1:0").expect("listen");
     let addr = http.server_addr().to_ip().expect("ip").to_string();

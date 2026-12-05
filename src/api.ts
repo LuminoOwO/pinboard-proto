@@ -24,6 +24,16 @@ export interface CacheInfo {
   bytes: number;
 }
 
+/** Syncing with a pinboard-server (Settings → Sync), as the app reports it. */
+export interface SyncStatus {
+  state: "off" | "syncing" | "ok" | "offline" | "error";
+  server: string;
+  device: string;
+  message: string;
+  last_ok: number;
+  last: null | { sent: number; received: number; deleted_here: number; deleted_there: number; pictures_up: number; pictures_down: number; problems: string[] };
+}
+
 export const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
 /** Running as the web page of pinboard-server (found out by init()), and whether we're logged in. */
@@ -148,7 +158,23 @@ export const api = {
   videoConvert: (board: string, id: string) => call<void>("video_convert", { board, id }),
   videoCacheClear: () => call<number>("video_cache_clear"),
   videoCacheOpen: () => call<void>("video_cache_open"),
+  syncStatus: () => call<SyncStatus>("sync_status"),
+  /** Checks the address + token with the server, then keeps this device in sync with it. */
+  syncConnect: (server: string, token: string) => call<SyncStatus>("sync_connect", { server, token }),
+  syncDisconnect: () => call<SyncStatus>("sync_disconnect"),
+  syncNow: () => call<void>("sync_now"),
 };
+
+/** Changes of the sync status (rounds starting and ending, going offline). */
+export async function onSyncStatus(f: (s: SyncStatus) => void): Promise<void> {
+  if (onServer) return;
+  if (!inTauri) {
+    mockEvents.addEventListener("sync-status", (e) => f((e as CustomEvent).detail));
+    return;
+  }
+  const { listen } = await import("@tauri-apps/api/event");
+  await listen<SyncStatus>("sync-status", (e) => f(e.payload));
+}
 
 /** URL of a picture in a board's assets folder. */
 export async function assetUrl(board: string, file: string): Promise<string> {

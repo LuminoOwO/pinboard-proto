@@ -377,6 +377,19 @@ html[data-strings="hidden"] #strings, html[data-strings="hidden"] #tags, html[da
 #settings .field-row-stacked input, #settings .field-row-stacked select { width: 100%; }
 #settings .set-cache { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 11px; }
 #settings .set-cache span { flex: 1 1 200px; opacity: 0.8; word-break: break-all; }
+#s-sync .set-ff { margin-left: 0; }
+#s-sync .set-cur { word-break: normal; overflow-wrap: anywhere; }
+#s-sync .field-row-stacked { margin-bottom: 8px; }
+#s-sync .set-ff .set-hint { display: inline; }
+#settings .set-cache span.set-err { color: #b3261e; opacity: 1; word-break: normal; }
+:root[data-theme="dark"] #settings .set-cache span.set-err { color: #ff9a8f; }
+/* Sync state on the ⚙ button: a small dot (none when not syncing). */
+#b-settings { position: relative; }
+#b-settings .sync-dot { position: absolute; top: 3px; right: 3px; width: 7px; height: 7px; border-radius: 50%; border: 1px solid rgba(0,0,0,.35); pointer-events: none; }
+#b-settings .sync-dot[data-s="ok"] { background: #3cb043; }
+#b-settings .sync-dot[data-s="syncing"] { background: #3a8ee6; }
+#b-settings .sync-dot[data-s="offline"] { background: #9a9a9a; }
+#b-settings .sync-dot[data-s="error"] { background: #e8a317; }
 :root[data-theme="dark"] #settings select, :root[data-theme="dark"] #settings input[type="number"] { background-color: #1d2228; color: #e6edf5; }
 
 /* Logging in to pinboard-server */

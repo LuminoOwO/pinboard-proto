@@ -9,6 +9,7 @@ mod glibpoll;
 mod gdk4_stubs;
 #[cfg(all(target_os = "linux", pb_gdk_no_wayland))]
 mod gdk_stubs;
+mod sync;
 mod video;
 #[cfg(desktop)]
 mod watch;
@@ -22,6 +23,7 @@ use tauri_plugin_opener::OpenerExt;
 struct App {
     store: Store,
     video: video::Video,
+    sync: sync::Sync,
 }
 
 type Res<T> = Result<T, String>;
@@ -32,6 +34,27 @@ fn e(err: pinboard_core::Error) -> String {
 
 // Board operations live in pinboard_core::ops (shared with pinboard-server); these are the Tauri doors to them.
 use pinboard_core::ops::{self, Change, Move, RemoveResult, Removed};
+
+#[tauri::command]
+fn sync_status(app: State<App>) -> sync::Status {
+    app.sync.status()
+}
+
+/// Checks the address and token with the server (network: runs off the main thread).
+#[tauri::command(async)]
+fn sync_connect(app: State<'_, App>, server: String, token: String) -> Res<sync::Status> {
+    app.sync.connect(&server, &token)
+}
+
+#[tauri::command]
+fn sync_disconnect(app: State<App>) -> Res<sync::Status> {
+    app.sync.disconnect()
+}
+
+#[tauri::command]
+fn sync_now(app: State<App>) {
+    app.sync.now()
+}
 
 #[tauri::command]
 fn list_boards(app: State<App>) -> Res<Vec<BoardSummary>> {
@@ -556,7 +579,8 @@ pub fn run() {
             // Settings and the video cache are per computer (not in the shared, maybe synced, data folder).
             let video = video::Video::new(app.path().app_config_dir()?, app.path().app_cache_dir()?.join("video"));
             video.cleanup();
-            app.manage(App { store, video });
+            let sync = sync::Sync::start(app.handle().clone(), store.root(), &app.path().app_config_dir()?);
+            app.manage(App { store, video, sync });
             #[cfg(all(target_os = "linux", feature = "chromium"))]
             glibpoll::install();
             Ok(())
@@ -595,6 +619,10 @@ pub fn run() {
             open_pin,
             reveal_pin,
             app_info,
+            sync_status,
+            sync_connect,
+            sync_disconnect,
+            sync_now,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Pinboard");

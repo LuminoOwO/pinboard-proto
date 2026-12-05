@@ -1,10 +1,120 @@
-// The Settings window (per computer). For now: converting videos the app can't play with ffmpeg,
-// and the cache of those conversions.
+// The Settings window (per computer): syncing with your server, the board folder, and converting
+// videos the app can't play with ffmpeg (plus the cache of those conversions).
 
-import { api, onServer, serverDevice, serverLogout, type CacheInfo, type Settings } from "./api";
+import { api, onServer, onSyncStatus, serverDevice, serverLogout, type CacheInfo, type Settings, type SyncStatus } from "./api";
 import { esc, h, toast } from "./ui";
 
 const size = (b: number) => (b >= 1024 ** 3 ? `${(b / 1024 ** 3).toFixed(1)} GB` : `${Math.round(b / 1024 ** 2)} MB`);
+
+const ago = (ms: number) => {
+  const s = Math.max(0, Math.round((Date.now() - ms) / 1000));
+  if (s < 60) return "just now";
+  if (s < 3600) return `${Math.floor(s / 60)} min ago`;
+  if (s < 86400) return `${Math.floor(s / 3600)} h ago`;
+  return new Date(ms).toLocaleDateString();
+};
+
+/** One line for a sync status (Settings, the ⚙ button's tooltip). */
+export function syncLine(st: SyncStatus): string {
+  switch (st.state) {
+    case "off":
+      return "Not syncing";
+    case "syncing":
+      return "Syncing…";
+    case "ok":
+      return st.last_ok ? `Synced ${ago(st.last_ok)}` : "Synced";
+    case "offline":
+      return `Offline${st.last_ok ? `, last synced ${ago(st.last_ok)}` : ""}. Changes are kept and sent when the server is back.`;
+    default:
+      return `Problem: ${st.message}`;
+  }
+}
+
+let syncListeners: ((s: SyncStatus) => void)[] = [];
+let syncListening = false;
+/** Calls `f` with every new sync status (once for the whole app). */
+export function watchSync(f: (s: SyncStatus) => void): () => void {
+  syncListeners.push(f);
+  if (!syncListening) {
+    syncListening = true;
+    onSyncStatus((st) => syncListeners.forEach((g) => g(st))).catch(() => {});
+  }
+  return () => (syncListeners = syncListeners.filter((g) => g !== f));
+}
+
+/** The "Sync with your server" part of the Settings window. */
+function syncSection(box: HTMLElement, first: SyncStatus): () => void {
+  let st = first;
+  const render = () => {
+    const r = st.last;
+    const did = r
+      ? [
+          r.received && `${r.received} board${r.received === 1 ? "" : "s"} updated here`,
+          r.sent && `${r.sent} sent`,
+          r.pictures_down + r.pictures_up && `${r.pictures_down + r.pictures_up} picture${r.pictures_down + r.pictures_up === 1 ? "" : "s"}`,
+          r.deleted_here + r.deleted_there && `${r.deleted_here + r.deleted_there} deleted`,
+        ].filter(Boolean).join(", ")
+      : "";
+    box.innerHTML = st.state === "off"
+      ? `<p class="set-hint">Keep your boards on your own server (<code>pinboard-server</code>, see the guide in
+          <code>docs/server.md</code>) and in sync on all your devices. Make a token for this device on the server:
+          <code>pinboard-server token add "laptop"</code>.</p>
+        <div class="field-row-stacked"><label for="s-sync-url">Server address</label>
+          <input id="s-sync-url" placeholder="pinboard.example.com" autocomplete="url" spellcheck="false"/></div>
+        <div class="field-row-stacked"><label for="s-sync-token">This device's token</label>
+          <input id="s-sync-token" type="password" placeholder="pb_…" autocomplete="off" spellcheck="false"/></div>
+        <div class="set-cache"><span id="s-sync-msg"></span><button id="s-sync-go">Connect</button></div>`
+      : `<p class="set-cur">Server: <code>${esc(st.server)}</code>${st.device ? `, as <b>${esc(st.device)}</b>` : ""}</p>
+        <p class="set-ff ${st.state === "ok" ? "ok" : st.state === "syncing" ? "" : "missing"}" id="s-sync-state">${esc(syncLine(st))}${did && st.state === "ok" ? ` <span class="set-hint">(last round: ${esc(did)})</span>` : ""}</p>
+        <div class="set-cache"><span>Boards sync by themselves, also after being offline.</span><button id="s-sync-now">Sync now</button><button id="s-sync-off">Stop syncing</button></div>`;
+    box.querySelector("#s-sync-go")?.addEventListener("click", connect);
+    box.querySelectorAll("#s-sync-url, #s-sync-token").forEach((el) => el.addEventListener("keydown", (e) => {
+      if ((e as KeyboardEvent).key === "Enter") {
+        e.preventDefault();
+        e.stopPropagation();
+        connect();
+      }
+    }));
+    box.querySelector("#s-sync-now")?.addEventListener("click", () => api.syncNow().catch((e) => toast(String(e), "error")));
+    box.querySelector("#s-sync-off")?.addEventListener("click", async () => {
+      try {
+        st = await api.syncDisconnect();
+        render();
+        box.querySelector<HTMLElement>("#s-sync-url")?.focus();
+        toast("This device stopped syncing. Your boards stay here and on the server.");
+      } catch (e) {
+        toast(String(e), "error");
+      }
+    });
+  };
+  const connect = async () => {
+    const url = box.querySelector<HTMLInputElement>("#s-sync-url")!.value;
+    const token = box.querySelector<HTMLInputElement>("#s-sync-token")!.value;
+    const msg = box.querySelector<HTMLElement>("#s-sync-msg")!;
+    const btn = box.querySelector<HTMLButtonElement>("#s-sync-go")!;
+    msg.className = "";
+    msg.textContent = "Checking…";
+    btn.disabled = true;
+    try {
+      st = await api.syncConnect(url, token);
+      render();
+      box.querySelector<HTMLElement>("#s-sync-now")?.focus();
+    } catch (e) {
+      msg.className = "set-err";
+      msg.textContent = String(e);
+      btn.disabled = false;
+    }
+  };
+  render();
+  return watchSync((s) => {
+    // Don't wipe what's being typed into the form.
+    if (st.state === "off" && s.state === "off") return;
+    const had = box.contains(document.activeElement) ? document.activeElement?.id : "";
+    st = s;
+    render();
+    if (had) (box.querySelector<HTMLElement>(`#${had}`) ?? box.querySelector<HTMLElement>("button, input"))?.focus();
+  });
+}
 
 /** As the web page of pinboard-server: who is logged in, and logging out. */
 function serverSettings() {
@@ -43,9 +153,9 @@ function serverSettings() {
 export async function openSettings(onSaved: (s: Settings) => void) {
   document.getElementById("settings")?.remove();
   if (onServer) return serverSettings();
-  let s: Settings, info: CacheInfo, loc: Awaited<ReturnType<typeof api.getLocation>>;
+  let s: Settings, info: CacheInfo, loc: Awaited<ReturnType<typeof api.getLocation>>, syncSt: SyncStatus;
   try {
-    [s, info, loc] = await Promise.all([api.getSettings(), api.videoInfo(), api.getLocation()]);
+    [s, info, loc, syncSt] = await Promise.all([api.getSettings(), api.videoInfo(), api.getLocation(), api.syncStatus()]);
   } catch (e) {
     return toast(String(e), "error");
   }
@@ -58,6 +168,10 @@ export async function openSettings(onSaved: (s: Settings) => void) {
     <div class="title-bar"><div class="title-bar-text">Settings</div>
       <div class="title-bar-controls"><button aria-label="Close" data-x></button></div></div>
     <div class="window-body has-space">
+      <fieldset>
+        <legend>Sync with your server</legend>
+        <div id="s-sync"></div>
+      </fieldset>
       <fieldset>
         <legend>Board folder</legend>
         <p class="set-hint">Where your boards are saved: one <code>board.json</code> per board plus its pictures. The app,
@@ -101,6 +215,7 @@ export async function openSettings(onSaved: (s: Settings) => void) {
       <section class="dlg-buttons"><button class="default" data-ok>Save</button><button data-x>Cancel</button></section>
     </div>`;
   const $ = <T extends HTMLElement>(id: string) => win.querySelector<T>(`#${id}`)!;
+  const unwatch = syncSection($("s-sync"), syncSt);
   const usage = (i: CacheInfo) =>
     ($("s-usage").textContent = `${i.files} converted video${i.files === 1 ? "" : "s"}, ${size(i.bytes)} in ${i.cache_dir}`);
   usage(info);
@@ -125,6 +240,7 @@ export async function openSettings(onSaved: (s: Settings) => void) {
   });
 
   const close = () => {
+    unwatch();
     shade.remove();
     win.remove();
   };

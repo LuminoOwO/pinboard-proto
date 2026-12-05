@@ -26,6 +26,7 @@ crates/pinboard-core    model.rs (Board, Pin, Edge, merge, AI rules), store.rs (
 crates/pin-cli          the `pin` command
 crates/pinboard-mcp     `pinboard-mcp`: stdio MCP server (tools.rs), applies the AI sharing rules
 crates/pinboard-server  `pinboard-server`: sync API, device tokens, serves the web page
+crates/pinboard-sync    syncing a data folder with the server (used by the app)
 src-tauri/              the app: lib.rs (commands, pinasset:// and pinfile:// schemes), watch.rs (folder
                         watcher), video.rs (optional ffmpeg conversion)
   chromium/             Cargo.lock for the Chromium build + patches for Tauri's CEF runtime and winit-gtk4
@@ -81,12 +82,33 @@ chosen in Settings (`~/.config/pinboard/location`), else `~/.local/share/pinboar
 - `GET /api/ping`, `POST /api/login` / `logout` (cookie), otherwise `Authorization: Bearer <token>`.
   Tokens are made with `pinboard-server token add <name>`; only SHA-256 hashes are stored in
   `<data>/.server/tokens.json`.
-- `GET /api/boards`, `GET /api/boards/:id`, `POST /api/boards/:id/sync` (send your copy, get the
+- `GET /api/boards`, `GET /api/boards/:id`, `GET /api/boards/:id/assets` (picture names), `POST /api/boards/:id/sync` (send your copy, get the
   merged one back), `DELETE /api/boards/:id` (deleted boards answer 410 to old copies),
   `GET`/`PUT /api/boards/:id/assets/:file`.
 - `POST /api/cmd/:name` runs an app command for the web page (`ops::dispatch`; local file paths
   are refused).
 - `GET /api/changes?since=N`: long poll, answers when something changes or after 25 s.
+
+## Sync (the apps)
+
+`crates/pinboard-sync` (blocking HTTP with `ureq` + rustls, so it works the same on Linux, Windows
+and Android) runs one round with `sync_all(store, remote, state)`:
+
+- Each local board whose `rev` or the server's `updated` changed since the last round is sent to
+  `POST /api/boards/:id/sync`; the merged answer is merged back with `Store::sync_in_changed`
+  (writes only if something changed, so unchanged boards stay quiet on both sides).
+- Boards only the server has are fetched; a board we had (in `State`) that's gone here is deleted
+  on the server; one deleted on the server after our last change is moved to the local trash.
+- Pictures a board uses are uploaded or downloaded by name (`GET /api/boards/:id/assets` lists
+  them; names carry a content fingerprint).
+- `State` (per device: server, data folder, per board the last synced `rev` / server `updated`) is
+  how "deleted here" is told apart from "new on the server".
+
+In the app, `src-tauri/src/sync.rs` runs rounds on a worker thread: at start, when the board files
+change (checked every 3 s by size + time, which works on Android and for `pin` / AI changes), when
+`/api/changes` reports something, every 5 minutes, and with growing pauses while offline. Address
+and token live in `sync.json` in the app's config folder (mode 600), state in `sync-state.json`.
+Status goes to the window as `sync-status` events (Settings → Sync, the dot on ⚙).
 
 ## Building
 
@@ -119,7 +141,7 @@ Use a throwaway data folder while testing, so your real boards stay untouched:
 ## Checks
 
 ```sh
-cargo test --workspace                              # core, pin, MCP server, sync server
+cargo test --workspace                              # core, pin, MCP server, sync server, sync client
 cargo test --manifest-path src-tauri/Cargo.toml     # the app
 cargo clippy --workspace
 npm run build

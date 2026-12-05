@@ -7,8 +7,8 @@ can open it, with no app installed.
 It runs in a container. These steps use **Podman** on Debian; Docker works the same way
 (replace `podman` with `docker`).
 
-> Status: the server and the web page work. Syncing the desktop and Android apps with it and the
-> claude.ai connector are the next steps (issue #12).
+> Status: the server, the web page and syncing the desktop and Android apps work. The claude.ai
+> connector is the next step (issue #12).
 
 It listens on port 8787 inside the container. If that port is taken on your server, publish
 another one, e.g. `-p 8790:8787` (`PublishPort=8790:8787` in the Quadlet file).
@@ -91,7 +91,26 @@ podman exec pinboard pinboard-server token rm "phone"     # e.g. a lost phone
 A token is shown only once; only its hash is stored. Open `http://<server>:8787/`, paste a token,
 and you're in. The browser remembers the login (a cookie) until you log out (⚙ Settings).
 
-## 4. Reach it from anywhere (HTTPS)
+## 4. Connect your devices
+
+In the Pinboard app on each computer and phone: **⚙ Settings → Sync with your server**, enter the
+server's address (e.g. `pinboard.example.com`; `https://` is added) and that device's token, then
+**Connect**. From then on:
+
+- Every change is sent within a few seconds, and changes from other devices arrive within about a
+  second while the app is open (it listens to the server).
+- **Offline is fine:** keep working; everything is sent when the server is reachable again. If two
+  devices changed the same pin meanwhile, the newer change wins; different pins are simply merged.
+- Boards that exist on both sides when you connect are merged, not replaced.
+- Pictures sync too. File and folder pins point to paths on the computer that pinned them, so they
+  only open there.
+- Deleting a board deletes it everywhere (each device moves it to its own trash folder, so it can
+  be recovered by hand).
+- A dot on the ⚙ button shows the state: green synced, blue syncing, grey offline, amber a problem
+  (hover it, or open Settings, for details). **Stop syncing** keeps the boards on the device and on
+  the server.
+
+## 5. Reach it from anywhere (HTTPS)
 
 Keep the port private and put HTTPS in front. Two easy ways:
 
@@ -105,7 +124,7 @@ Keep the port private and put HTTPS in front. Two easy ways:
 
 Every request still needs a device token, wherever it comes from.
 
-## 5. Good to know
+## 6. Good to know
 
 - **Live:** changes from other devices and tabs show up on their own (within about a second).
 - **On the web page** there are no file pins from your computer and no video conversion: those

@@ -6,8 +6,7 @@
 //!     pinboard-server token list
 //!     pinboard-server token rm "phone"
 
-mod auth;
-mod web;
+use pinboard_server::web;
 
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
@@ -248,6 +247,8 @@ mod tests {
         let (code, head, body) = http(&addr, "GET", &format!("/api/boards/{id}/assets/cat-12345678.png"), t, b"");
         assert_eq!((code, body.as_slice()), (200, &png[..]));
         assert!(head.contains("image/png"));
+        let list = json_of(&http(&addr, "GET", &format!("/api/boards/{id}/assets"), t, b"").2);
+        assert_eq!(list["files"], json!(["cat-12345678.png"]));
         assert_eq!(http(&addr, "GET", &format!("/api/boards/{id}/assets/..%2Fboard.json"), t, b"").0, 404);
         assert_eq!(http(&addr, "PUT", "/api/boards/..%2F..%2Fetc/assets/x.png", t, png).0, 400);
     }

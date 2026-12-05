@@ -3125,6 +3125,7 @@ dependencies = [
  "base64 0.22.1",
  "notify",
  "pinboard-core",
+ "pinboard-sync",
  "serde",
  "serde_json",
  "tauri",
@@ -3142,6 +3143,16 @@ dependencies = [
  "fs4",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "pinboard-sync"
+version = "0.1.0"
+dependencies = [
+ "pinboard-core",
+ "serde",
+ "serde_json",
+ "ureq",
 ]
 
 [[package]]

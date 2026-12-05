@@ -93,8 +93,10 @@ or `C:\\...\\pinboard-mcp.exe`) if it isn't on your `PATH`.
 ## On your own server
 
 `pinboard-server` keeps the boards on an always-on machine (a home server or a small VPS, in a
-Podman or Docker container) and serves them as a web page, so any browser can open them. One
-token per device. Syncing the apps with it is in progress (#12). Setup:
+Podman or Docker container) and keeps your devices in sync: in the app, **Settings → Sync with
+your server**, enter its address and the device's token. Boards, pictures and deletions sync both
+ways, also after being offline (changes made on two devices are merged pin by pin). The server
+also serves the board as a web page, so any browser can open it. Setup:
 [docs/server.md](docs/server.md).
 
 ```sh
@@ -109,7 +111,7 @@ One folder per board, plain JSON plus a folder of pictures, shared by the app,
 
 - Linux: `~/.local/share/pinboard/boards/<board>/board.json`
 - Windows: `%APPDATA%\pinboard\boards\<board>\board.json`
-- Android: inside the app (no `pin` / Claude there yet)
+- Android: inside the app (no `pin` / Claude there; sync it with your server instead)
 
 To use another folder (a synced one, a git repo), pick it in **Settings → Board folder**
 (it can copy your boards there; the choice is saved in `~/.config/pinboard/location`, so
@@ -161,6 +163,8 @@ The Chromium build uses Tauri's unreleased CEF runtime, pinned in
 crates/pinboard-core   boards, pins, folders, lines, the data folder (with file locks)
 crates/pin-cli         the `pin` command
 crates/pinboard-mcp    the MCP server for Claude
+crates/pinboard-server the sync server + web page
+crates/pinboard-sync   syncing a board folder with the server (used by the app)
 src-tauri/             the app (Tauri 2): commands, picture protocol, folder watcher
 src/                   the board (TypeScript + 7.css, no framework)
 ```

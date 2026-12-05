@@ -1,0 +1,155 @@
+use super::*;
+use pinboard_core::{Kind, NewPin};
+use pinboard_server::web;
+use std::sync::Arc;
+
+struct Device {
+    _dir: tempfile::TempDir,
+    store: Store,
+    state: State,
+}
+
+impl Device {
+    fn new() -> Device {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().join("data")).unwrap();
+        Device { state: State::default(), store, _dir: dir }
+    }
+    fn sync(&mut self, remote: &Remote) -> Report {
+        let r = sync_all(&self.store, remote, &mut self.state).unwrap();
+        assert!(r.problems.is_empty(), "{:?}", r.problems);
+        r
+    }
+}
+
+fn server() -> (tempfile::TempDir, String, String) {
+    let d = tempfile::tempdir().unwrap();
+    let store = Store::open(d.path()).unwrap();
+    let server = web::Server::new(store, None);
+    let token = server.tokens.add("test").unwrap();
+    let addr = web::spawn(Arc::new(server));
+    (d, format!("http://{addr}"), token)
+}
+
+fn note(text: &str, x: f64) -> NewPin {
+    NewPin { kind: Some(Kind::Note), text: text.into(), x: Some(x), y: Some(0.0), ..Default::default() }
+}
+
+fn texts(store: &Store, id: &str) -> Vec<String> {
+    let mut t: Vec<String> = store.load(id).unwrap().pins.iter().map(|p| p.text.clone()).collect();
+    t.sort();
+    t
+}
+
+#[test]
+fn two_devices_end_up_with_the_same_boards_and_pictures() {
+    let (_srv, url, token) = server();
+    let remote = Remote::new(&url, &token).unwrap();
+    let (mut pc, mut phone) = (Device::new(), Device::new());
+
+    let board = pc.store.create("Trip").unwrap();
+    let png = b"\x89PNG\r\n\x1a\nfake picture".to_vec();
+    let asset = pc.store.import_asset(&board.id, "map.png", &png).unwrap();
+    pc.store
+        .update(&board.id, |b| {
+            b.add_pin(note("packing list", 0.0))?;
+            b.add_pin(NewPin { kind: Some(Kind::Image), asset: Some(asset.clone()), x: Some(300.0), y: Some(0.0), ..Default::default() })?;
+            Ok(())
+        })
+        .unwrap();
+
+    let r = pc.sync(&remote);
+    assert_eq!((r.sent, r.pictures_up), (1, 1), "{r:?}");
+    let r = phone.sync(&remote);
+    assert_eq!((r.received, r.pictures_down), (1, 1), "{r:?}");
+    assert!(r.list_changed);
+    assert_eq!(fs::read(phone.store.assets_dir(&board.id).join(&asset)).unwrap(), png, "the picture came along");
+
+    // Both change it while apart; after a round each, both have everything.
+    pc.store.update(&board.id, |b| b.add_pin(note("from the pc", 0.0)).map(|_| ())).unwrap();
+    phone.store.update(&board.id, |b| b.add_pin(note("from the phone", 0.0)).map(|_| ())).unwrap();
+    pc.sync(&remote);
+    let r = phone.sync(&remote);
+    assert_eq!(r.changed, vec![board.id.clone()], "the phone got the pc's pin");
+    pc.sync(&remote);
+    assert_eq!(texts(&pc.store, &board.id), texts(&phone.store, &board.id));
+    assert_eq!(texts(&pc.store, &board.id), ["", "from the pc", "from the phone", "packing list"]);
+
+    // Nothing changed: a round sends and receives nothing and writes nothing.
+    let rev = pc.store.load(&board.id).unwrap().rev;
+    let r = pc.sync(&remote);
+    assert_eq!((r.sent, r.received, r.changed.len()), (0, 0, 0), "{r:?}");
+    assert_eq!(pc.store.load(&board.id).unwrap().rev, rev);
+    let r = phone.sync(&remote);
+    assert_eq!((r.sent, r.received), (0, 0), "quiet on the other device too: {r:?}");
+}
+
+#[test]
+fn deleting_a_board_reaches_the_other_devices() {
+    let (_srv, url, token) = server();
+    let remote = Remote::new(&url, &token).unwrap();
+    let (mut pc, mut phone) = (Device::new(), Device::new());
+    let board = pc.store.create("Old stuff").unwrap();
+    pc.sync(&remote);
+    phone.sync(&remote);
+    assert!(phone.store.load(&board.id).is_ok());
+
+    phone.store.delete(&board.id).unwrap();
+    let r = phone.sync(&remote);
+    assert_eq!(r.deleted_there, 1, "{r:?}");
+    let r = pc.sync(&remote);
+    assert_eq!(r.deleted_here, 1, "{r:?}");
+    assert!(pc.store.load(&board.id).is_err(), "gone on the pc (moved to its trash)");
+    assert!(pc.store.root().join("trash").read_dir().unwrap().next().is_some());
+    // And it doesn't come back on later rounds.
+    pc.sync(&remote);
+    phone.sync(&remote);
+    assert!(pc.store.load(&board.id).is_err() && phone.store.load(&board.id).is_err());
+}
+
+#[test]
+fn a_board_changed_after_it_was_deleted_elsewhere_comes_back() {
+    let (_srv, url, token) = server();
+    let remote = Remote::new(&url, &token).unwrap();
+    let (mut pc, mut phone) = (Device::new(), Device::new());
+    let board = pc.store.create("Keep").unwrap();
+    pc.sync(&remote);
+    phone.sync(&remote);
+    phone.store.delete(&board.id).unwrap();
+    phone.sync(&remote);
+    std::thread::sleep(Duration::from_millis(5));
+    // The pc was offline and kept working on it after the phone deleted it.
+    pc.store.update(&board.id, |b| b.add_pin(note("still needed", 0.0)).map(|_| ())).unwrap();
+    pc.sync(&remote);
+    assert!(pc.store.load(&board.id).is_ok(), "newer work isn't thrown away");
+    phone.sync(&remote);
+    assert_eq!(texts(&phone.store, &board.id), ["still needed"], "and it's back on the phone");
+}
+
+#[test]
+fn wrong_token_and_addresses() {
+    let (_srv, url, token) = server();
+    assert_eq!(Remote::new(&url, &token).unwrap().check().unwrap(), "test");
+    let bad = Remote::new(&url, "pb_wrong").unwrap();
+    assert!(bad.check().unwrap_err().contains("token"));
+    let mut dev = Device::new();
+    assert!(sync_all(&dev.store, &bad, &mut dev.state).unwrap_err().contains("token"));
+    assert!(Remote::new(&url, " ").is_err());
+    assert_eq!(normalize_url("pinboard.example.com/").unwrap(), "https://pinboard.example.com");
+    assert_eq!(normalize_url("http://192.168.1.5:8790").unwrap(), "http://192.168.1.5:8790");
+    assert!(normalize_url("ftp://x").is_err() && normalize_url("").is_err());
+    let off = Remote::new("http://127.0.0.1:9", &token).unwrap();
+    assert!(off.check().is_err(), "nothing listening: a clear error, no hang");
+}
+
+#[test]
+fn state_starts_over_for_another_server_or_folder() {
+    let d = tempfile::tempdir().unwrap();
+    let f = d.path().join("sync-state.json");
+    let mut s = State::load(&f, "https://a", Path::new("/data"));
+    s.boards.insert("x".into(), Known { local_rev: 3, server_updated: 9 });
+    s.save(&f).unwrap();
+    assert_eq!(State::load(&f, "https://a", Path::new("/data")).boards.len(), 1);
+    assert!(State::load(&f, "https://b", Path::new("/data")).boards.is_empty());
+    assert!(State::load(&f, "https://a", Path::new("/other")).boards.is_empty());
+}
