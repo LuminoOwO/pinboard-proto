@@ -295,9 +295,20 @@ fn reveal_pin(handle: tauri::AppHandle, app: State<App>, board: String, id: Stri
     let path = match (&p.path, &p.asset) {
         (Some(path), _) => PathBuf::from(path),
         (None, Some(a)) => app.store.assets_dir(&board).join(a),
-        _ => return Ok(()),
+        _ => return Err("this pin has no file on this computer".into()),
     };
-    handle.opener().reveal_item_in_dir(path).map_err(|x| x.to_string())
+    if !path.exists() {
+        return Err(format!("{} doesn't exist (anymore)", path.display()));
+    }
+    // Highlight the item in its folder where the file manager supports that (Windows, macOS, and
+    // Linux file managers with the FileManager1 D-Bus interface); otherwise just open the folder.
+    match handle.opener().reveal_item_in_dir(&path) {
+        Ok(()) => Ok(()),
+        Err(first) => {
+            let parent = path.parent().ok_or_else(|| first.to_string())?;
+            handle.opener().open_path(parent.to_string_lossy(), None::<&str>).map_err(|x| format!("{first}; {x}"))
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -324,6 +335,79 @@ fn engine() -> &'static str {
     } else {
         "wkwebview"
     }
+}
+
+/// Media type of a video/audio file by its extension; `None` for everything else.
+fn media_type(path: &str) -> Option<&'static str> {
+    Some(match path.rsplit('.').next()?.to_lowercase().as_str() {
+        "mp4" | "m4v" => "video/mp4",
+        "webm" => "video/webm",
+        "mkv" => "video/x-matroska",
+        "mov" => "video/quicktime",
+        "ogv" => "video/ogg",
+        "avi" => "video/x-msvideo",
+        "mp3" => "audio/mpeg",
+        "m4a" => "audio/mp4",
+        "ogg" | "oga" | "opus" => "audio/ogg",
+        "wav" => "audio/wav",
+        "flac" => "audio/flac",
+        _ => return None,
+    })
+}
+
+/// pinfile://localhost/<board>/<pin id>: the video/audio file a file pin points to, with HTTP
+/// Range support so players can seek. Only files that are pinned, and only media types, are served.
+fn pinned_file_response(store: &Store, req: &tauri::http::Request<Vec<u8>>) -> tauri::http::Response<Vec<u8>> {
+    use std::io::{Read, Seek, SeekFrom};
+    const CHUNK: u64 = 4 << 20;
+    let bad = |code: u16| tauri::http::Response::builder().status(code).body(Vec::new()).expect("response");
+    let uri = req.uri().to_string();
+    let rest = uri.split("://").nth(1).unwrap_or("");
+    let rest = rest.split_once('/').map(|(_, p)| p).unwrap_or("");
+    let decoded = percent_decode(rest.split(['?', '#']).next().unwrap_or(""));
+    let Some((board, id)) = decoded.split_once('/') else { return bad(400) };
+    if board.is_empty() || id.is_empty() || id.contains(['/', '\\']) || board.contains("..") {
+        return bad(400);
+    }
+    let Ok(b) = store.load(board) else { return bad(404) };
+    let Some(path) = b.pin(id).filter(|p| p.kind == Kind::File).and_then(|p| p.path.clone()) else { return bad(404) };
+    let Some(mime) = media_type(&path) else { return bad(403) };
+    let Ok(mut f) = std::fs::File::open(&path) else { return bad(404) };
+    let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+    if len == 0 {
+        return bad(404);
+    }
+    // "bytes=a-b", "bytes=a-" or "bytes=-n"; without a Range header, start at 0.
+    let range = req.headers().get("range").and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("bytes=")).map(|v| v.to_string());
+    let (start, end) = match range.as_deref().and_then(|r| r.split(',').next()).and_then(|r| r.split_once('-')) {
+        Some(("", n)) => {
+            let n: u64 = n.trim().parse().unwrap_or(0).min(len);
+            (len - n, len - 1)
+        }
+        Some((a, b)) => {
+            let a: u64 = a.trim().parse().unwrap_or(0);
+            let b: u64 = b.trim().parse().unwrap_or(len - 1);
+            (a, b.min(len - 1))
+        }
+        None => (0, len - 1),
+    };
+    if start >= len || start > end {
+        return tauri::http::Response::builder().status(416).header("Content-Range", format!("bytes */{len}")).body(Vec::new()).expect("response");
+    }
+    let end = end.min(start + CHUNK - 1);
+    let mut buf = vec![0; (end - start + 1) as usize];
+    if f.seek(SeekFrom::Start(start)).is_err() || f.read_exact(&mut buf).is_err() {
+        return bad(500);
+    }
+    let whole = start == 0 && end == len - 1;
+    tauri::http::Response::builder()
+        .status(if whole { 200 } else { 206 })
+        .header("Content-Type", mime)
+        .header("Accept-Ranges", "bytes")
+        .header("Content-Length", buf.len().to_string())
+        .header("Content-Range", format!("bytes {start}-{end}/{len}"))
+        .body(buf)
+        .expect("response")
 }
 
 /// pinasset://localhost/<board>/<file>: the board's pictures.
@@ -425,6 +509,10 @@ pub fn run() {
         .register_uri_scheme_protocol("pinasset", |ctx, req| {
             let app = ctx.app_handle().state::<App>();
             asset_response(&app.store, &req.uri().to_string())
+        })
+        .register_uri_scheme_protocol("pinfile", |ctx, req| {
+            let app = ctx.app_handle().state::<App>();
+            pinned_file_response(&app.store, &req)
         })
         .setup(|app| {
             // Desktop: the shared data folder (the same one `pin` and the MCP server use).

@@ -22,7 +22,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self' ipc: http://ipc.localhost; img-src 'self' data: blob: https: pinasset: http://pinasset.localhost; style-src 'self' 'unsafe-inline'; connect-src 'self' ipc: http://ipc.localhost"
+      "csp": "default-src 'self' ipc: http://ipc.localhost; img-src 'self' data: blob: https: pinasset: http://pinasset.localhost; style-src 'self' 'unsafe-inline'; media-src 'self' blob: pinfile: http://pinfile.localhost; connect-src 'self' ipc: http://ipc.localhost"
     }
   },
   "bundle": {

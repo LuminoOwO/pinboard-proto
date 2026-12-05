@@ -58,6 +58,16 @@ export function assetUrlNow(board: string, file: string): string {
   return convert ? convert(`${board}/${file}`, "pinasset") : "";
 }
 
+/** URL of the video/audio file a file pin points to (served by the app's pinfile:// scheme). */
+export function pinFileUrl(board: string, id: string): string {
+  if (!inTauri) return `/mock-media/${encodeURIComponent(id)}`; // browser preview: tests serve a sample here
+  return convert ? convert(`${board}/${id}`, "pinfile") : "";
+}
+
+const MEDIA = /\.(mp4|m4v|webm|mkv|mov|ogv|avi)$/i;
+/** A video file (by its extension). */
+export const isVideoPath = (path?: string) => !!path && MEDIA.test(path);
+
 function mockAssetUrl(file: string): string {
   const hue = [...file].reduce((a, c) => a + c.charCodeAt(0), 0) % 360;
   const svg = `<svg xmlns='http://www.w3.org/2000/svg' width='256' height='160'><rect width='256' height='160' fill='hsl(${hue},70%,78%)'/><circle cx='200' cy='42' r='18' fill='%23fff6c2'/><path d='M0 115 Q60 75 130 110 T256 100 V160 H0Z' fill='%237cc46a'/><path d='M0 138 Q90 108 170 134 T256 126 V160 H0Z' fill='%234fa34a'/></svg>`;

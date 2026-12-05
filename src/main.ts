@@ -1,11 +1,11 @@
 import "7.css/dist/7.css";
 import "./style.css";
-import { api, assetUrlNow, init, inTauri, onBoardChanged, onFileDrop } from "./api";
+import { api, assetUrlNow, init, inTauri, isVideoPath, onBoardChanged, onFileDrop, pinFileUrl } from "./api";
 import type { Board, BoardSummary, Edge, Kind, Pin } from "./types";
 import { COLORS, FOLDED_H, FOLDED_W, FOLDER_H } from "./types";
 import { icons } from "./icons";
 import { applyCork, CORK_TILE } from "./cork";
-import { openViewer } from "./viewer";
+import { openPlayer, openViewer } from "./viewer";
 import { closeDialog, closeMenu, confirmBox, dialog, esc, h, menu, toast } from "./ui";
 
 // ---------- theme ----------
@@ -226,6 +226,12 @@ function noteBody(p: Pin): string {
   return out;
 }
 
+/** A file or folder-on-disk pin: big icon, name, path. */
+function tile(p: Pin, head: string): string {
+  return `${head}<div class="card tile ${p.kind}"><span class="big">${p.kind === "dir" ? icons.folder : icons.doc}</span>
+        <div><div class="ttl">${esc(p.title || baseName(p.path))}</div><div class="sub" title="${esc(p.path)}">${esc(p.path)}</div></div></div>`;
+}
+
 function inner(p: Pin): string {
   const b = S.board!;
   const claude = p.by === "claude" ? `<span class="by-claude" title="Pinned by Claude">${icons.claude}</span>` : "";
@@ -242,9 +248,16 @@ function inner(p: Pin): string {
         <figcaption>${esc(p.title || p.asset || domain(p.url))}</figcaption></figure>`;
     }
     case "file":
+      if (isVideoPath(p.path)) {
+        // Preview: the frame half a second in. ▶ plays it right in the card; double-click opens the player.
+        return `${pushpin}${claude}<div class="card video"><div class="vid"><video preload="metadata" muted playsinline src="${esc(pinFileUrl(b.id, p.id))}#t=0.5"></video>
+          <button class="play" data-play title="Play" aria-label="Play">▶</button>
+          <div class="v-err">Can't play this format here. <button data-ext>Open in default app</button></div></div>
+          <div class="ttl">${esc(p.title || baseName(p.path))}</div><div class="sub" title="${esc(p.path)}">${esc(p.path)}</div></div>`;
+      }
+      return tile(p, pushpin + claude);
     case "dir":
-      return `${pushpin}${claude}<div class="card tile ${p.kind}"><span class="big">${p.kind === "dir" ? icons.folder : icons.doc}</span>
-        <div><div class="ttl">${esc(p.title || baseName(p.path))}</div><div class="sub" title="${esc(p.path)}">${esc(p.path)}</div></div></div>`;
+      return tile(p, pushpin + claude);
     case "folder": {
       const n = descendants(p.id).length;
       if (p.folded) {
@@ -767,6 +780,7 @@ function openPin(id: string) {
   if (p.kind === "note") return editNote(id);
   if (p.kind === "folder") return run(() => api.fold(S.board!.id, id, !p.folded));
   if (p.kind === "image") return viewPicture(id);
+  if (p.kind === "file" && isVideoPath(p.path)) return openPlayer({ id, src: pinFileUrl(S.board!.id, id), title: p.title || baseName(p.path) }, openExternal);
   openExternal(id);
 }
 
@@ -801,7 +815,9 @@ function pinMenu(id: string, x: number, y: number) {
     p.kind === "file" || p.kind === "dir" || p.kind === "image"
       ? { label: p.kind === "image" ? "Open in default app" : "Open", icon: p.kind === "dir" ? icons.dir : icons.file, run: () => openExternal(id) }
       : null,
-    (p.kind === "file" || p.kind === "image") && inTauri ? { label: "Show in folder", icon: icons.dir, run: () => api.revealPin(b, id).catch((e) => toast(String(e), "error")) } : null,
+    (p.kind === "file" || p.kind === "dir" || (p.kind === "image" && p.asset)) && inTauri
+      ? { label: "Open containing folder", icon: icons.dir, run: () => api.revealPin(b, id).catch((e) => toast(String(e), "error")) }
+      : null,
     p.kind === "folder" ? { label: p.folded ? "Unfold" : "Fold", icon: icons.dir, run: () => run(() => api.fold(b, id, !p.folded)) } : null,
     { label: "Edit…", hint: "F2", run: () => editPin(id) },
     p.kind !== "folder" ? { label: S.selected.size > 1 ? "Duplicate pins" : "Duplicate", hint: "Ctrl+D", run: duplicate } : null,
@@ -912,7 +928,7 @@ let spaceDown = false;
 
 function interactive(t: EventTarget | null) {
   // Buttons on the board (Unfold, the string's Label / Cut bar, a folder's fold button) handle their own clicks.
-  return t instanceof Element && !!t.closest("input, textarea, a, select, label, button, [contenteditable]");
+  return t instanceof Element && !!t.closest("input, textarea, a, select, label, button, [contenteditable], video[controls]");
 }
 
 plane.addEventListener("pointerdown", (e) => {
@@ -1204,6 +1220,11 @@ plane.addEventListener("contextmenu", (e) => {
   else planeMenu(e.clientX, e.clientY);
 });
 
+// A video the engine can't decode: say so in its card, with a way out.
+pinsEl.addEventListener("error", (e) => {
+  if (e.target instanceof HTMLVideoElement) e.target.closest(".vid")?.classList.add("failed");
+}, true);
+
 // Clicks inside cards: checkboxes, fold buttons, links.
 pinsEl.addEventListener("change", (e) => {
   const t = e.target as HTMLInputElement;
@@ -1217,6 +1238,16 @@ pinsEl.addEventListener("click", (e) => {
   const id = (t.closest(".pin") as HTMLElement | null)?.dataset.id;
   if (!id) return;
   if (t.closest("[data-fold]")) run(() => api.fold(S.board!.id, id, true));
+  if (t.closest("[data-ext]")) openExternal(id);
+  const play = t.closest("[data-play]");
+  if (play) {
+    // Play in the card, with the player's own controls; the card can still be dragged by its title.
+    const v = play.parentElement!.querySelector("video")!;
+    v.controls = true;
+    v.muted = false;
+    play.remove();
+    v.play().catch(() => {});
+  }
   if (t.closest("[data-unfold]")) run(() => api.fold(S.board!.id, id, false));
 });
 

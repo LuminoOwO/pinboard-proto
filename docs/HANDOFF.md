@@ -202,6 +202,13 @@ Not tested yet (good first jobs on the new PC):
     watch.rs now ignores `EventKind::Access`.
 17. The cork is a painted tile now (src/cork.ts: seeded granules on a 512 px seamless tile, light + dark,
     ~160 ms once per theme), replacing the CSS dot gradients that looked like a grid.
+18. Issues #1–#6 (2026-12-05): strings on top / behind / hidden (`L`, HUD switch; click areas in their own
+    `#hits` layer behind the cards), picture viewer and video player (src/viewer.ts), video file pins with
+    preview and inline play (served by the `pinfile://` scheme in lib.rs: only pinned media files, HTTP
+    Range for seeking; CSP `media-src` added), "Open containing folder" for file/folder/picture pins with a
+    fallback to opening the parent folder when the file manager can't highlight the item.
+    Note: the Chromium (CEF) build most likely has no H.264/AAC (proprietary codecs aren't in default CEF
+    builds), so many .mp4 files will show "Can't play this format here" on Linux; WebM/VP9/AV1 play.
 13. ~~All dialogs were invisible~~ (7.css hides `.window[role=dialog]` unless it's the URL `:target`, and
     its selector beat `.pb-dialog`): fixed. Link, File, Folder, Edit, Rename, Delete… dialogs show again.
     If the user's installed 0.1.0 build has no dialogs, that's why.

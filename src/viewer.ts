@@ -16,6 +16,59 @@ let closeFn: (() => void) | null = null;
 export const viewerOpen = () => !!root;
 export const closeViewer = () => closeFn?.();
 
+/** A video in the full-window player (the browser's own controls). */
+export function openPlayer(item: Picture, onExternal: (id: string) => void) {
+  closeViewer();
+  const canFull = !!document.fullscreenEnabled;
+  const el = h("div", { id: "viewer", class: "player", role: "dialog", "aria-modal": "true", "aria-label": "Video" });
+  el.innerHTML = `
+    <div class="v-stage"><video controls autoplay playsinline src="${esc(item.src)}"></video>
+      <div class="v-err" hidden>Can't play this format here.</div></div>
+    <div class="v-bar hud">
+      <span class="v-title">${esc(item.title)}</span>
+      ${canFull ? `<button data-full title="Fullscreen" aria-label="Fullscreen">⛶</button>` : ""}
+      <button data-ext title="Open in the default video player">Open in app</button>
+      <button data-x title="Close (Esc)" aria-label="Close">✕</button>
+    </div>`;
+  const video = el.querySelector("video")!;
+  document.body.append(el);
+  root = el;
+  const close = () => {
+    video.pause();
+    if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+    document.removeEventListener("keydown", onKey, true);
+    el.remove();
+    root = null;
+    closeFn = null;
+  };
+  closeFn = close;
+  const onKey = (e: KeyboardEvent) => {
+    e.stopImmediatePropagation();
+    if (e.key === "Escape") {
+      e.preventDefault();
+      close();
+    } else if (e.key === " " && e.target !== video) {
+      e.preventDefault();
+      if (video.paused) video.play().catch(() => {});
+      else video.pause();
+    }
+  };
+  document.addEventListener("keydown", onKey, true);
+  video.addEventListener("error", () => {
+    video.hidden = true;
+    el.querySelector<HTMLElement>(".v-err")!.hidden = false;
+  });
+  el.querySelector("[data-full]")?.addEventListener("click", () =>
+    document.fullscreenElement ? document.exitFullscreen().catch(() => {}) : el.requestFullscreen().catch(() => {}),
+  );
+  el.querySelector("[data-ext]")!.addEventListener("click", () => onExternal(item.id));
+  el.querySelector("[data-x]")!.addEventListener("click", close);
+  // A click on the dark backdrop (not the video) closes.
+  el.querySelector(".v-stage")!.addEventListener("click", (e) => {
+    if (e.target === e.currentTarget) close();
+  });
+}
+
 export function openViewer(pics: Picture[], start: number, onExternal: (id: string) => void, onClose?: (id: string) => void) {
   closeViewer();
   if (!pics.length) return;
