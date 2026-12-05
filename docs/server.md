@@ -114,7 +114,7 @@ server's address (e.g. `pinboard.example.com`; `https://` is added) and that dev
 
 ### Connect claude.ai
 
-claude.ai can use the boards you share with AI, as a connector: Customize → Connectors → Add custom connector → `https://<your server>/mcp` (OAuth, automatic registration), then approve with a device token. Details:
+claude.ai can use the boards you share with AI, as a connector: <https://claude.ai/customize/connectors> → + Add → Add custom connector → `https://<your server>/mcp` (OAuth, automatic registration), then approve with a device token. Details:
 [connect-ai.md](connect-ai.md#claudeai-and-the-claude-apps-connector). It needs the server
 reachable over HTTPS from the internet (next section). If the address the server sees differs
 from the public one (an unusual proxy), set `PINBOARD_PUBLIC_URL=https://pinboard.example.com`.

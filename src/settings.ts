@@ -134,7 +134,7 @@ function serverSettings() {
       </fieldset>
       <fieldset>
         <legend>Connect claude.ai</legend>
-        <p class="set-hint">In claude.ai: Customize → Connectors → Add custom connector, with this address (sign-in: OAuth, automatic registration). Then approve it
+        <p class="set-hint">Open <a href="https://claude.ai/customize/connectors" target="_blank" rel="noopener">claude.ai/customize/connectors</a> → + Add → Add custom connector, with this address (sign-in: OAuth, automatic registration). Then approve it
           with a device token. Claude sees only the boards you share with AI (Boards panel → AI).</p>
         <p class="set-cur"><code id="s-mcp-url">${esc(location.origin)}/mcp</code></p>
       </fieldset>

@@ -82,7 +82,7 @@ claude mcp add --scope user pinboard -- pinboard-mcp
 ```
 
 **claude.ai and the Claude apps** (with your boards on `pinboard-server`): add a custom
-connector (Customize → Connectors) with the URL `https://<your server>/mcp` and approve it with a device token
+connector at <https://claude.ai/customize/connectors> with the URL `https://<your server>/mcp` and approve it with a device token
 ([details](docs/connect-ai.md#claudeai-and-the-claude-apps-connector)).
 
 **Claude Desktop** (`claude_desktop_config.json`):
