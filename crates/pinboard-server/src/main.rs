@@ -99,7 +99,7 @@ fn main() -> ExitCode {
         Cmd::Ai { cmd: AiCmd::List } => {
             let grants = server.oauth.grants();
             if grants.is_empty() {
-                println!("No AI apps connected. In claude.ai: Settings → Connectors → Add custom connector → <this server's address>/mcp");
+                println!("No AI apps connected. In claude.ai: Customize → Connectors → + Add → Add custom connector → <this server's address>/mcp (OAuth, automatic registration)");
             }
             for g in grants {
                 let used = if g.last_used == 0 { "never used".to_string() } else { format!("last used {}", ago(g.last_used)) };
