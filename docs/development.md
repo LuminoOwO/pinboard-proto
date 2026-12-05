@@ -24,7 +24,7 @@ How the code is put together, how to build and test it, and why some things are 
 crates/pinboard-core    model.rs (Board, Pin, Edge, merge, AI rules), store.rs (data folder, locks,
                         assets, search, sync_in), ops.rs (the board operations, run by name with dispatch)
 crates/pin-cli          the `pin` command
-crates/pinboard-mcp     `pinboard-mcp`: stdio MCP server (tools.rs), applies the AI sharing rules
+crates/pinboard-mcp     MCP tools (tools.rs, applies the AI sharing rules) + the `pinboard-mcp` stdio server
 crates/pinboard-server  `pinboard-server`: sync API, device tokens, serves the web page
 crates/pinboard-sync    syncing a data folder with the server (used by the app)
 src-tauri/              the app: lib.rs (commands, pinasset:// and pinfile:// schemes), watch.rs (folder
@@ -88,6 +88,14 @@ chosen in Settings (`~/.config/pinboard/location`), else `~/.local/share/pinboar
 - `POST /api/cmd/:name` runs an app command for the web page (`ops::dispatch`; local file paths
   are refused).
 - `GET /api/changes?since=N`: long poll, answers when something changes or after 25 s.
+- **The claude.ai connector** (`oauth.rs`): `/.well-known/oauth-protected-resource` and
+  `/.well-known/oauth-authorization-server`, `POST /oauth/register` (dynamic client
+  registration), `GET`/`POST /oauth/authorize` (the approval page: a device token or the web
+  page's login; the form carries a one-time request id), `POST /oauth/token` (code + PKCE S256,
+  refresh tokens rotate), and `POST /mcp`: JSON-RPC handled by `pinboard_mcp::handle_as` with
+  `local_files: false` (no `image_path`). Access (`pba_…`) and refresh (`pbr_…`) tokens are
+  stored as hashes in `<data>/.server/oauth.json`; `/mcp` also takes a device token. Token and
+  grant files are re-read when they change on disk, so the CLI's `token rm` / `ai rm` act at once.
 
 ## Sync (the apps)
 

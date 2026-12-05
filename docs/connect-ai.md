@@ -23,6 +23,10 @@ So there are three steps:
 
 ---
 
+> **Using claude.ai or the Claude phone app?** Those can't start programs on your computer.
+> If your boards are on your own server (`pinboard-server`, see [server.md](server.md)), add it
+> as a connector instead: [claude.ai connector](#claudeai-and-the-claude-apps-connector) below.
+
 ## 1. Install Pinboard
 
 - **Linux (.deb):** `sudo dpkg -i pinboard_<version>_amd64.deb`. That puts
@@ -85,6 +89,30 @@ it isn't needed: `pinboard-mcp` uses the folder chosen in Pinboard's
 
 > Pinboard currently works with AI apps running **on your computer**. claude.ai in the
 > web browser can't start programs on your computer, so it can't use `pinboard-mcp` yet.
+
+### claude.ai and the Claude apps (connector)
+
+With your boards on `pinboard-server`, Claude on the web, on your phone and in Claude Desktop
+can reach them like the GitHub connector, without anything running on your computer:
+
+1. On claude.ai: **Settings → Connectors → Add custom connector**.
+2. Name: `Pinboard`. URL: your server's address plus `/mcp`, for example
+   `https://pinboard.example.com/mcp` (the web page's ⚙ Settings shows yours).
+3. **Connect.** A Pinboard page opens: paste one of your device tokens (or nothing, if that
+   browser is logged in to the Pinboard web page) and click **Allow**.
+   A token just for this is tidy: `pinboard-server token add "claude"`.
+4. In a chat, switch the Pinboard connector on (the tools menu) and ask away.
+
+The same sharing rules apply as below: only shared boards, read-only and hidden pins stay
+that way, new pins wait in the From Claude tray. Pictures can only be pinned by their web
+address there (the server never reads files from its own disk for the AI).
+
+On the server, `pinboard-server ai list` shows connected AI apps and
+`pinboard-server ai rm <id>` (or `all`) disconnects them.
+
+Other MCP clients that support remote servers with OAuth work the same way. Clients that only
+take a fixed header can use a device token: `Authorization: Bearer pb_…` with the same URL, e.g.
+`claude mcp add --transport http pinboard https://pinboard.example.com/mcp --header "Authorization: Bearer pb_…"`.
 
 ## 3. Choose what the AI may see
 

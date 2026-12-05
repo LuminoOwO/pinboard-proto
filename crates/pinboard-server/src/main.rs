@@ -5,6 +5,8 @@
 //!     pinboard-server token add "phone"    make a device token (shown once)
 //!     pinboard-server token list
 //!     pinboard-server token rm "phone"
+//!     pinboard-server ai list              AI apps connected over OAuth (claude.ai connector)
+//!     pinboard-server ai rm <id|all>
 
 use pinboard_server::web;
 
@@ -35,6 +37,19 @@ enum Cmd {
         #[command(subcommand)]
         cmd: TokenCmd,
     },
+    /// AI apps connected over OAuth (e.g. the claude.ai connector)
+    Ai {
+        #[command(subcommand)]
+        cmd: AiCmd,
+    },
+}
+
+#[derive(Subcommand)]
+enum AiCmd {
+    /// List the connected AI apps
+    List,
+    /// Disconnect one (by its id from `ai list`), or `all`
+    Rm { id: String },
 }
 
 #[derive(Subcommand)]
@@ -81,6 +96,24 @@ fn main() -> ExitCode {
             Ok(())
         }
         Cmd::Token { cmd: TokenCmd::Rm { name } } => server.tokens.remove(&name).map(|_| println!("Removed the token for {name}.")),
+        Cmd::Ai { cmd: AiCmd::List } => {
+            let grants = server.oauth.grants();
+            if grants.is_empty() {
+                println!("No AI apps connected. In claude.ai: Settings → Connectors → Add custom connector → <this server's address>/mcp");
+            }
+            for g in grants {
+                let used = if g.last_used == 0 { "never used".to_string() } else { format!("last used {}", ago(g.last_used)) };
+                println!("{:<10} {:<24} approved {} with the token '{}', {used}", g.id, g.client_name, ago(g.created), g.device);
+            }
+            Ok(())
+        }
+        Cmd::Ai { cmd: AiCmd::Rm { id } } => match server.oauth.revoke(&id) {
+            0 => Err(format!("no connected AI app with the id '{id}' (see: pinboard-server ai list)")),
+            n => {
+                println!("Disconnected {n} AI app{}.", if n == 1 { "" } else { "s" });
+                Ok(())
+            }
+        },
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -164,6 +197,143 @@ mod tests {
         let (code, head, _) = http(&addr, "POST", "/api/login", None, json!({"token": token}).to_string().as_bytes());
         assert_eq!(code, 200);
         assert!(head.contains("pb_session=") && head.contains("HttpOnly"), "{head}");
+    }
+
+    #[test]
+    fn a_token_removed_from_the_command_line_stops_working_at_once() {
+        let (d, addr, token) = start();
+        assert_eq!(http(&addr, "GET", "/api/boards", Some(&token), b"").0, 200);
+        // `pinboard-server token rm` runs as another process with its own copy of the list.
+        pinboard_server::auth::Tokens::open(d.path()).remove("test laptop").unwrap();
+        assert_eq!(http(&addr, "GET", "/api/boards", Some(&token), b"").0, 401);
+        let new = pinboard_server::auth::Tokens::open(d.path()).add("test laptop").unwrap();
+        assert_eq!(http(&addr, "GET", "/api/boards", Some(&new), b"").0, 200, "a new one works right away too");
+    }
+
+    /// (status, head, body) with extra header lines.
+    fn req(addr: &str, method: &str, path: &str, headers: &str, body: &[u8]) -> (u16, String, String) {
+        let mut s = TcpStream::connect(addr).unwrap();
+        write!(s, "{method} {path} HTTP/1.1\r\nHost: pb.example.com\r\nX-Forwarded-Proto: https\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n", body.len()).unwrap();
+        s.write_all(body).unwrap();
+        let mut out = Vec::new();
+        s.read_to_end(&mut out).unwrap();
+        let split = out.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+        let head = String::from_utf8_lossy(&out[..split]).to_string();
+        let mut body = out[split + 4..].to_vec();
+        if head.to_lowercase().contains("transfer-encoding: chunked") {
+            body = unchunk(&body);
+        }
+        (head.split(' ').nth(1).unwrap().parse().unwrap(), head, String::from_utf8_lossy(&body).to_string())
+    }
+
+    fn location(head: &str) -> String {
+        head.lines().find_map(|l| l.strip_prefix("Location: ")).unwrap_or("").to_string()
+    }
+
+    fn query(url: &str, key: &str) -> Option<String> {
+        pinboard_server::oauth::parse_form(url.split_once('?')?.1).get(key).cloned()
+    }
+
+    #[test]
+    fn claude_ai_connector_oauth_and_mcp() {
+        use base64::Engine;
+        use sha2::{Digest, Sha256};
+        let (d, addr, token) = start();
+        // One board shared with AI, one private.
+        let store = pinboard_core::Store::open(d.path()).unwrap();
+        let shared = store.create("Ideas for Claude").unwrap();
+        store.update(&shared.id, |b| { b.set_ai_share(true); Ok(()) }).unwrap();
+        store.create("Diary").unwrap();
+        let form = "Content-Type: application/x-www-form-urlencoded\r\n";
+        let jsonh = "Content-Type: application/json\r\n";
+
+        // 1. claude.ai tries /mcp, gets pointed at the OAuth documents.
+        let (code, head, _) = req(&addr, "POST", "/mcp", jsonh, br#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#);
+        assert_eq!(code, 401);
+        assert!(head.contains(r#"resource_metadata="https://pb.example.com/.well-known/oauth-protected-resource""#), "{head}");
+        let prm: Value = serde_json::from_str(&req(&addr, "GET", "/.well-known/oauth-protected-resource/mcp", "", b"").2).unwrap();
+        assert_eq!(prm["resource"], "https://pb.example.com/mcp");
+        let asm: Value = serde_json::from_str(&req(&addr, "GET", "/.well-known/oauth-authorization-server", "", b"").2).unwrap();
+        assert_eq!(asm["code_challenge_methods_supported"], json!(["S256"]));
+        assert_eq!(asm["registration_endpoint"], "https://pb.example.com/oauth/register");
+
+        // 2. It registers itself.
+        let cb = "https://claude.ai/api/mcp/auth_callback";
+        let (code, _, body) = req(&addr, "POST", "/oauth/register", jsonh, json!({"client_name": "Claude", "redirect_uris": [cb], "token_endpoint_auth_method": "none"}).to_string().as_bytes());
+        assert_eq!(code, 201, "{body}");
+        let client_id = serde_json::from_str::<Value>(&body).unwrap()["client_id"].as_str().unwrap().to_string();
+        assert_eq!(req(&addr, "POST", "/oauth/register", jsonh, br#"{"redirect_uris":["http://evil.example/cb"]}"#).0, 400, "plain http only for localhost");
+
+        // 3. The user sees the approval page and allows it with a device token.
+        let verifier = "a-long-random-verifier-string-that-is-at-least-43-characters-long";
+        let challenge = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
+        let auth_url = pinboard_server::oauth::with_query("/oauth/authorize", &[("response_type", "code"), ("client_id", &client_id), ("redirect_uri", cb), ("code_challenge", &challenge), ("code_challenge_method", "S256"), ("state", "xyz"), ("scope", "boards")]);
+        let (code, head, page) = req(&addr, "GET", &auth_url, "", b"");
+        assert_eq!(code, 200);
+        assert!(page.contains("Connect Claude to your Pinboard?") && page.contains("claude.ai"), "{page}");
+        assert!(head.contains("X-Frame-Options: DENY"));
+        let rid = page.split("name=request value=\"").nth(1).unwrap().split('"').next().unwrap().to_string();
+        let (code, _, page) = req(&addr, "POST", "/oauth/authorize", form, format!("request={rid}&token=pb_wrong&answer=allow").as_bytes());
+        assert_eq!(code, 200);
+        assert!(page.contains("valid here"), "a wrong token is refused, the page stays");
+        let (code, head, _) = req(&addr, "POST", "/oauth/authorize", form, format!("request={rid}&token={token}&answer=allow").as_bytes());
+        assert_eq!(code, 302);
+        let back = location(&head);
+        assert!(back.starts_with(cb) && query(&back, "state").as_deref() == Some("xyz"), "{back}");
+        let auth_code = query(&back, "code").unwrap();
+        assert_eq!(req(&addr, "POST", "/oauth/authorize", form, format!("request={rid}&token={token}&answer=allow").as_bytes()).0, 400, "a request is answered once");
+
+        // 4. It swaps the code for tokens (PKCE checked; the code works once).
+        let tok = |body: String| req(&addr, "POST", "/oauth/token", form, body.as_bytes());
+        let (code, _, body) = tok(format!("grant_type=authorization_code&code={auth_code}&redirect_uri={}&client_id={client_id}&code_verifier={verifier}", "https%3A%2F%2Fclaude.ai%2Fapi%2Fmcp%2Fauth_callback"));
+        assert_eq!(code, 200, "{body}");
+        let t: Value = serde_json::from_str(&body).unwrap();
+        let access = t["access_token"].as_str().unwrap().to_string();
+        let refresh = t["refresh_token"].as_str().unwrap().to_string();
+        assert_eq!(tok(format!("grant_type=authorization_code&code={auth_code}&client_id={client_id}&code_verifier={verifier}")).0, 400, "a code works once");
+
+        // 5. MCP with the access token: only the shared board, no disk access.
+        let bearer = format!("Authorization: Bearer {access}\r\n{jsonh}");
+        let mcp = |b: Value| { let (c, _, body) = req(&addr, "POST", "/mcp", &bearer, b.to_string().as_bytes()); (c, serde_json::from_str::<Value>(&body).unwrap_or(Value::Null)) };
+        let (c, v) = mcp(json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "claude-ai", "version": "1"}}}));
+        assert_eq!(c, 200);
+        assert_eq!(v["result"]["serverInfo"]["name"], "pinboard");
+        assert_eq!(req(&addr, "POST", "/mcp", &bearer, br#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#).0, 202);
+        let (_, v) = mcp(json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}));
+        let pin = v["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == "pin").unwrap().clone();
+        assert!(pin["inputSchema"]["properties"].get("image_path").is_none());
+        let (_, v) = mcp(json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "list_boards", "arguments": {}}}));
+        let names: Vec<String> = v["result"]["structuredContent"]["boards"].as_array().unwrap().iter().map(|b| b["name"].as_str().unwrap().to_string()).collect();
+        assert_eq!(names, ["Ideas for Claude"], "the private board stays private");
+        let (_, v) = mcp(json!({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "pin", "arguments": {"board": shared.id, "kind": "note", "text": "from claude.ai"}}}));
+        assert!(v["result"]["isError"].is_null(), "{v}");
+        assert!(store.load(&shared.id).unwrap().pins.iter().any(|p| p.text == "from claude.ai" && p.inbox), "lands in the From Claude tray");
+        assert_eq!(req(&addr, "GET", "/api/boards", &format!("Authorization: Bearer {access}\r\n"), b"").0, 401, "an AI token can't use the sync API");
+        assert_eq!(req(&addr, "POST", "/mcp", &format!("Authorization: Bearer {token}\r\n{jsonh}"), br#"{"jsonrpc":"2.0","id":9,"method":"ping"}"#).0, 200, "a device token works for /mcp too");
+
+        // 6. Refresh gives new tokens; the old refresh token is spent.
+        let (code, _, body) = tok(format!("grant_type=refresh_token&refresh_token={refresh}&client_id={client_id}"));
+        assert_eq!(code, 200, "{body}");
+        let access2 = serde_json::from_str::<Value>(&body).unwrap()["access_token"].as_str().unwrap().to_string();
+        assert_eq!(tok(format!("grant_type=refresh_token&refresh_token={refresh}&client_id={client_id}")).0, 400);
+        let ping = |a: &str| req(&addr, "POST", "/mcp", &format!("Authorization: Bearer {a}\r\n{jsonh}"), br#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#).0;
+        assert_eq!((ping(&access), ping(&access2)), (401, 200), "only the newest access token works");
+
+        // 7. Saying no, a wrong verifier, revoking.
+        let (_, _, page) = req(&addr, "GET", &auth_url, "", b"");
+        let rid = page.split("name=request value=\"").nth(1).unwrap().split('"').next().unwrap().to_string();
+        let (code, head, _) = req(&addr, "POST", "/oauth/authorize", form, format!("request={rid}&answer=deny").as_bytes());
+        assert_eq!(code, 302);
+        assert_eq!(query(&location(&head), "error").as_deref(), Some("access_denied"));
+        let (_, _, page) = req(&addr, "GET", &auth_url, "", b"");
+        let rid = page.split("name=request value=\"").nth(1).unwrap().split('"').next().unwrap().to_string();
+        let (_, head, _) = req(&addr, "POST", "/oauth/authorize", form, format!("request={rid}&token={token}&answer=allow").as_bytes());
+        let c2 = query(&location(&head), "code").unwrap();
+        assert_eq!(tok(format!("grant_type=authorization_code&code={c2}&client_id={client_id}&code_verifier=wrong-verifier-wrong-verifier-wrong-verifier")).0, 400, "PKCE");
+        let server_oauth = pinboard_server::oauth::OAuth::open(d.path());
+        assert_eq!(server_oauth.grants().len(), 1);
+        assert_eq!(server_oauth.revoke("all"), 1);
+        assert_eq!(ping(&access2), 401, "revoked with `pinboard-server ai rm` (another process): locked out");
     }
 
     #[test]

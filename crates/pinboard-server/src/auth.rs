@@ -21,30 +21,60 @@ pub struct Token {
 pub struct Tokens {
     file: PathBuf,
     list: Mutex<Vec<Token>>,
+    /// The file's change time when last read: `token add/rm` from the command line (another
+    /// process) takes effect on the next request.
+    seen: Mutex<Option<FileStamp>>,
+}
+
+/// A file's identity + change time + size: differs after every save (saves write a new file and
+/// rename it into place, so the inode changes even within one timestamp tick). None: no file.
+pub type FileStamp = (u64, Option<std::time::SystemTime>, u64);
+
+pub fn changed_at(f: &Path) -> Option<FileStamp> {
+    let m = fs::metadata(f).ok()?;
+    #[cfg(unix)]
+    let ino = std::os::unix::fs::MetadataExt::ino(&m);
+    #[cfg(not(unix))]
+    let ino = 0;
+    Some((ino, m.modified().ok(), m.len()))
 }
 
 pub fn hash(token: &str) -> String {
     Sha256::digest(token.trim().as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// A new random token: "pb_" + 40 characters from the system's random source.
-fn new_token() -> std::io::Result<String> {
-    let mut bytes = [0u8; 30];
-    fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+/// `n` random characters (letters and digits) from the system's random source.
+pub fn random_token(n: usize) -> std::io::Result<String> {
     const ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
-    Ok(format!("pb_{}", bytes.iter().map(|b| ALPHABET[*b as usize % ALPHABET.len()] as char).collect::<String>()))
+    let mut out = String::with_capacity(n);
+    let mut f = fs::File::open("/dev/urandom")?;
+    while out.len() < n {
+        let mut b = [0u8; 64];
+        f.read_exact(&mut b)?;
+        // 57 letters: skip bytes ≥ 228 (= 4 × 57) so every character is equally likely.
+        out.extend(b.iter().filter(|x| (**x as usize) < 4 * ALPHABET.len()).map(|x| ALPHABET[*x as usize % ALPHABET.len()] as char));
+    }
+    out.truncate(n);
+    Ok(out)
+}
+
+/// A new device token: "pb_" + 40 random characters.
+fn new_token() -> std::io::Result<String> {
+    Ok(format!("pb_{}", random_token(40)?))
 }
 
 impl Tokens {
     pub fn open(data: &Path) -> Tokens {
         let file = data.join(".server").join("tokens.json");
+        let seen = changed_at(&file);
         let list = fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        Tokens { file, list: Mutex::new(list) }
+        Tokens { file, list: Mutex::new(list), seen: Mutex::new(seen) }
     }
 
     fn save(&self, list: &[Token]) -> Result<(), String> {
         let bytes = serde_json::to_vec_pretty(list).map_err(|e| e.to_string())?;
         pinboard_core::write_atomic(&self.file, &bytes).map_err(|e| e.to_string())?;
+        *self.seen.lock().unwrap() = changed_at(&self.file);
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -89,6 +119,7 @@ impl Tokens {
             return None;
         }
         let h = hash(token);
+        self.reload_if_changed();
         let mut list = self.list.lock().unwrap();
         let t = list.iter_mut().find(|t| t.hash == h)?;
         let name = t.name.clone();
@@ -105,8 +136,16 @@ impl Tokens {
 
     /// Re-reads the file (tokens added with the CLI while the server runs).
     pub fn reload(&self) {
-        if let Some(l) = fs::read(&self.file).ok().and_then(|b| serde_json::from_slice::<Vec<Token>>(&b).ok()) {
-            *self.list.lock().unwrap() = l;
+        let seen = changed_at(&self.file);
+        let l = fs::read(&self.file).ok().and_then(|b| serde_json::from_slice::<Vec<Token>>(&b).ok()).unwrap_or_default();
+        *self.list.lock().unwrap() = l;
+        *self.seen.lock().unwrap() = seen;
+    }
+
+    /// Re-reads the file if it changed since (a token added or removed from the command line).
+    pub fn reload_if_changed(&self) {
+        if changed_at(&self.file) != *self.seen.lock().unwrap() {
+            self.reload();
         }
     }
 }

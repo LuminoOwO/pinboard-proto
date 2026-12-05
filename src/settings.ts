@@ -131,6 +131,12 @@ function serverSettings() {
         <p class="set-hint">The board folder and video conversion are set in the desktop app.</p>
         <div class="set-cache"><span></span><button id="s-logout">Log out</button></div>
       </fieldset>
+      <fieldset>
+        <legend>Connect claude.ai</legend>
+        <p class="set-hint">In claude.ai: Settings → Connectors → Add custom connector, with this address. Then approve it
+          with a device token. Claude sees only the boards you share with AI (Boards panel → AI).</p>
+        <p class="set-cur"><code id="s-mcp-url">${esc(location.origin)}/mcp</code></p>
+      </fieldset>
       <section class="dlg-buttons"><button class="default" data-x>Close</button></section>
     </div>`;
   const close = () => {

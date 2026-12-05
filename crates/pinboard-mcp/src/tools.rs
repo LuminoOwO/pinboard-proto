@@ -36,6 +36,26 @@ fn tool(name: &str, title: &str, desc: &str, props: Value, required: &[&str], re
 }
 
 pub fn list() -> Vec<Value> {
+    list_as(true)
+}
+
+/// The tools; without `local_files` (on a server) the `pin` tool has no `image_path`.
+pub fn list_as(local_files: bool) -> Vec<Value> {
+    let mut tools = list_all();
+    if !local_files {
+        for t in tools.iter_mut().filter(|t| t["name"] == "pin") {
+            if let Some(p) = t["inputSchema"]["properties"].as_object_mut() {
+                p.remove("image_path");
+            }
+            if let Some(d) = t["description"].as_str() {
+                t["description"] = json!(d.replace("image (image_path on this computer, or url)", "image (url of a picture)"));
+            }
+        }
+    }
+    tools
+}
+
+fn list_all() -> Vec<Value> {
     vec![
         tool("list_boards", "List boards", "All boards with pin counts and how many of Claude's pins wait in each tray.", json!({}), &[], true),
         tool(
@@ -237,6 +257,14 @@ fn find_writable(b: &Board, r: &str) -> pinboard_core::Result<String> {
 }
 
 pub fn call(store: &Store, name: &str, a: &Value) -> Result<Value, String> {
+    call_as(store, name, a, true)
+}
+
+/// `call`; without `local_files` (on a server) nothing is read from the disk (`image_path`).
+pub fn call_as(store: &Store, name: &str, a: &Value, local_files: bool) -> Result<Value, String> {
+    if !local_files && a.get("image_path").is_some_and(|v| !v.is_null()) {
+        return Err("image_path isn't available here (this Pinboard runs on a server): pin the picture's url instead, or add it in the app".into());
+    }
     let e = |x: pinboard_core::Error| x.to_string();
     let board = || shared(store, arg(a, "board"));
     match name {
@@ -426,6 +454,18 @@ pub fn call(store: &Store, name: &str, a: &Value) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn on_a_server_nothing_is_read_from_the_disk() {
+        let d = tempfile::tempdir().unwrap();
+        let st = shared_store(&d);
+        let pin = list_as(false).into_iter().find(|t| t["name"] == "pin").unwrap();
+        assert!(pin["inputSchema"]["properties"].get("image_path").is_none(), "no image_path offered on a server");
+        assert!(list_as(true).iter().any(|t| t["name"] == "pin" && t["inputSchema"]["properties"].get("image_path").is_some()));
+        let err = call_as(&st, "pin", &json!({"kind": "image", "image_path": "/etc/hostname"}), false).unwrap_err();
+        assert!(err.contains("isn't available"), "{err}");
+        assert!(call_as(&st, "pin", &json!({"kind": "note", "text": "hi"}), false).is_ok(), "everything else works");
+    }
 
     /// The default board, shared with AI (as the user would in the app).
     fn shared_store(d: &tempfile::TempDir) -> Store {

@@ -7,8 +7,8 @@ can open it, with no app installed.
 It runs in a container. These steps use **Podman** on Debian; Docker works the same way
 (replace `podman` with `docker`).
 
-> Status: the server, the web page and syncing the desktop and Android apps work. The claude.ai
-> connector is the next step (issue #12).
+> Status: the server, the web page, syncing the desktop and Android apps, and the claude.ai
+> connector work (issue #12).
 
 It listens on port 8787 inside the container. If that port is taken on your server, publish
 another one, e.g. `-p 8790:8787` (`PublishPort=8790:8787` in the Quadlet file).
@@ -86,6 +86,8 @@ podman exec pinboard pinboard-server token add "laptop"
 podman exec pinboard pinboard-server token add "phone"
 podman exec pinboard pinboard-server token list
 podman exec pinboard pinboard-server token rm "phone"     # e.g. a lost phone
+podman exec pinboard pinboard-server ai list              # AI apps connected over OAuth
+podman exec pinboard pinboard-server ai rm all            # disconnect them
 ```
 
 A token is shown only once; only its hash is stored. Open `http://<server>:8787/`, paste a token,
@@ -109,6 +111,14 @@ server's address (e.g. `pinboard.example.com`; `https://` is added) and that dev
 - A dot on the ⚙ button shows the state: green synced, blue syncing, grey offline, amber a problem
   (hover it, or open Settings, for details). **Stop syncing** keeps the boards on the device and on
   the server.
+
+### Connect claude.ai
+
+claude.ai can use the boards you share with AI, as a connector: Settings → Connectors → Add
+custom connector → `https://<your server>/mcp`, then approve with a device token. Details:
+[connect-ai.md](connect-ai.md#claudeai-and-the-claude-apps-connector). It needs the server
+reachable over HTTPS from the internet (next section). If the address the server sees differs
+from the public one (an unusual proxy), set `PINBOARD_PUBLIC_URL=https://pinboard.example.com`.
 
 ## 5. Reach it from anywhere (HTTPS)
 

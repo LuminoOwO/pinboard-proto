@@ -2,4 +2,5 @@
 //! The `pinboard-server` binary is a thin command line around it.
 
 pub mod auth;
+pub mod oauth;
 pub mod web;

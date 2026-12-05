@@ -5,6 +5,7 @@
 //! <token>` (apps) or the `pb_session` cookie set by /api/login (browsers).
 
 use crate::auth::Tokens;
+use crate::oauth::{self, OAuth, Pending};
 use pinboard_core::ops::{self, Caller};
 use pinboard_core::{Board, Store};
 use serde_json::{json, Value};
@@ -24,6 +25,8 @@ pub struct Server {
     pub store: Store,
     pub tokens: Tokens,
     pub web: Option<PathBuf>,
+    /// AI apps connected over OAuth (the claude.ai connector).
+    pub oauth: OAuth,
     hub: Hub,
     /// Boards deleted on some device: id -> when (ms), so other devices drop them too.
     deleted: Mutex<BTreeMap<String, u64>>,
@@ -95,6 +98,58 @@ impl Hub {
     }
 }
 
+fn esc(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#39;")
+}
+
+fn redirect(to: &str) -> Reply {
+    reply(302, Vec::new(), "text/plain").with_header(header("Location", to)).with_header(header("Cache-Control", "no-store"))
+}
+
+const PAGE_CSS: &str = "body{margin:0;min-height:100vh;display:grid;place-items:center;background:#b98a55;font:15px/1.5 'Segoe UI','Noto Sans',system-ui,sans-serif;color:#1e1e1e}\
+.w{width:min(440px,calc(100vw - 32px));background:#f0f0f0;border:1px solid #2f4f6f;border-radius:8px;box-shadow:0 8px 30px rgba(0,0,0,.45);overflow:hidden}\
+.t{padding:7px 12px;color:#fff;font-weight:600;background:linear-gradient(#5f8fc4,#3a6ea8);text-shadow:0 1px 2px #000}\
+.b{padding:16px 18px}h1{font-size:18px;margin:0 0 8px}p{margin:0 0 12px}.s{color:#555;font-size:13px}code{font-size:13px}\
+label{display:block;font-size:13px;margin-bottom:4px}input{width:100%;box-sizing:border-box;font:inherit;padding:6px 8px;border:1px solid #8e8f8f;border-radius:3px;background:#fff;color:#111}\
+.row{display:flex;flex-direction:row-reverse;gap:8px;margin-top:14px}button{font:inherit;min-width:86px;padding:5px 14px;border:1px solid #707070;border-radius:3px;background:linear-gradient(#f2f2f2,#cfcfcf);color:#111}\
+button.go{border-color:#3c7fb1;background:linear-gradient(#eaf6fd,#a7d9f5)}.e{color:#b3261e;font-size:13px;margin:8px 0 0}\
+@media(prefers-color-scheme:dark){body{background:#4a3421}.w{background:#262b31;color:#e6edf5;border-color:#000}.s{color:#aab4bf}input{background:#1d2228;color:#e6edf5;border-color:#444}button{background:linear-gradient(#3a424c,#2a3038);color:#e6edf5;border-color:#111}button.go{background:linear-gradient(#2d5a80,#1f4060)}.e{color:#ff9a8f}}";
+
+fn page(code: u16, title: &str, body: &str) -> Reply {
+    let html = format!("<!doctype html><html lang=en><head><meta charset=utf-8><meta name=viewport content=\"width=device-width,initial-scale=1\"><title>{}</title><style>{PAGE_CSS}</style></head><body><div class=w><div class=t>Pinboard</div><div class=b>{body}</div></div></body></html>", esc(title));
+    reply(code, html.into_bytes(), "text/html; charset=utf-8")
+        .with_header(header("X-Frame-Options", "DENY"))
+        .with_header(header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'"))
+        .with_header(header("Referrer-Policy", "no-referrer"))
+        .with_header(header("Cache-Control", "no-store"))
+}
+
+fn message_page(code: u16, title: &str, text: &str) -> Reply {
+    page(code, title, &format!("<h1>{}</h1><p>{}</p>", esc(title), esc(text)))
+}
+
+/// "<app> wants to use your Pinboard": approve with a device token (or this browser's login).
+fn approve_page(id: &str, p: &Pending, err: Option<&str>) -> Reply {
+    let host = p.redirect_uri.split("://").nth(1).and_then(|r| r.split(['/', '?']).next()).unwrap_or("");
+    let body = format!(
+        "<h1>Connect {name} to your Pinboard?</h1>\
+         <p>It will see and change the boards you share with AI (Boards panel → AI), and nothing else. Pins marked read-only or hidden stay that way.</p>\
+         <p class=s>Afterwards you go back to <b>{host}</b>.</p>\
+         <form method=post action=/oauth/authorize>\
+         <input type=hidden name=request value=\"{id}\">\
+         <label for=token>One of your device tokens</label>\
+         <input id=token name=token type=password autocomplete=off placeholder=\"pb_…\" autofocus>\
+         <p class=s>Not needed if this browser is logged in to the Pinboard web page. Make one on the server: <code>pinboard-server token add \"claude\"</code></p>\
+         {err}\
+         <div class=row><button class=go name=answer value=allow>Allow</button><button name=answer value=deny>Cancel</button></div></form>",
+        name = esc(&p.client_name),
+        host = esc(host),
+        id = esc(id),
+        err = err.map(|e| format!("<p class=e>{}</p>", esc(e))).unwrap_or_default(),
+    );
+    page(200, "Connect to Pinboard", &body)
+}
+
 fn picture_type(name: &str) -> Option<&'static str> {
     Some(match name.rsplit('.').next()?.to_lowercase().as_str() {
         "png" => "image/png",
@@ -122,7 +177,7 @@ fn static_type(path: &Path) -> &'static str {
     }
 }
 
-fn percent_decode(s: &str) -> String {
+pub(crate) fn percent_decode(s: &str) -> String {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
@@ -145,7 +200,8 @@ impl Server {
         let tokens = Tokens::open(store.root());
         let deleted_file = store.root().join(".server").join("deleted-boards.json");
         let deleted = fs::read(&deleted_file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        Server { store, tokens, web, hub: Hub::default(), deleted: Mutex::new(deleted), deleted_file }
+        let oauth = OAuth::open(store.root());
+        Server { store, tokens, web, oauth, hub: Hub::default(), deleted: Mutex::new(deleted), deleted_file }
     }
 
     fn header<'a>(req: &'a Request, name: &str) -> Option<&'a str> {
@@ -213,6 +269,149 @@ impl Server {
         self.hub.send("boards", json!({}));
     }
 
+    /// This server's public address, as clients see it (for the OAuth documents):
+    /// $PINBOARD_PUBLIC_URL, else from the proxy's headers.
+    fn base(req: &Request) -> String {
+        if let Ok(u) = std::env::var("PINBOARD_PUBLIC_URL") {
+            if !u.trim().is_empty() {
+                return u.trim().trim_end_matches('/').to_string();
+            }
+        }
+        let proto = Self::header(req, "X-Forwarded-Proto").map(|p| p.split(',').next().unwrap_or("").trim().to_lowercase()).filter(|p| p == "https" || p == "http").unwrap_or_else(|| "http".into());
+        let host = Self::header(req, "Host").unwrap_or("localhost").trim();
+        let host: String = host.chars().filter(|c| c.is_ascii_alphanumeric() || ".-:[]".contains(*c)).collect();
+        format!("{proto}://{host}")
+    }
+
+    /// The claude.ai connector: OAuth discovery and endpoints, and MCP over HTTP at /mcp.
+    /// `None`: not one of these paths.
+    fn connector(&self, req: &mut Request, method: &Method, path: &str, url: &str) -> Option<Reply> {
+        let base = Self::base(req);
+        let no_store = |r: Reply| r.with_header(header("Cache-Control", "no-store"));
+        Some(match (method, path) {
+            (Method::Get, p) if p.starts_with("/.well-known/oauth-protected-resource") => json_reply(200, &json!({
+                "resource": format!("{base}/mcp"),
+                "authorization_servers": [base],
+                "bearer_methods_supported": ["header"],
+                "scopes_supported": ["boards"],
+                "resource_name": "Pinboard",
+            })),
+            (Method::Get, p) if p.starts_with("/.well-known/oauth-authorization-server") || p.starts_with("/.well-known/openid-configuration") => json_reply(200, &json!({
+                "issuer": base,
+                "authorization_endpoint": format!("{base}/oauth/authorize"),
+                "token_endpoint": format!("{base}/oauth/token"),
+                "registration_endpoint": format!("{base}/oauth/register"),
+                "response_types_supported": ["code"],
+                "grant_types_supported": ["authorization_code", "refresh_token"],
+                "code_challenge_methods_supported": ["S256"],
+                "token_endpoint_auth_methods_supported": ["none", "client_secret_post", "client_secret_basic"],
+                "scopes_supported": ["boards"],
+            })),
+            (_, p) if p.starts_with("/.well-known/") => error(404, "not found"),
+            (Method::Post, "/oauth/register") => match Self::body_json(req) {
+                Ok(v) => match self.oauth.register(&v) {
+                    Ok(out) => no_store(json_reply(201, &out)),
+                    Err((code, e)) => json_reply(code, &e),
+                },
+                Err(r) => r,
+            },
+            (Method::Get, "/oauth/authorize") => {
+                let q = oauth::parse_form(url.split_once('?').map(|x| x.1).unwrap_or(""));
+                match self.oauth.begin(&q) {
+                    Ok((id, p)) => approve_page(&id, &p, None),
+                    Err(e) => message_page(400, "Can't connect", &e),
+                }
+            }
+            (Method::Post, "/oauth/authorize") => {
+                let body = Self::body(req).unwrap_or_default();
+                let f = oauth::parse_form(&String::from_utf8_lossy(&body));
+                let id = f.get("request").cloned().unwrap_or_default();
+                let Some(p) = self.oauth.pending(&id) else {
+                    return Some(message_page(400, "This page expired", "Start connecting again from the app."));
+                };
+                if f.get("answer").map(String::as_str) != Some("allow") {
+                    return Some(redirect(&self.oauth.finish(&id, None).unwrap_or(p.redirect_uri)));
+                }
+                // The device token typed in, or this browser's login to the Pinboard web page.
+                let typed = f.get("token").map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+                let device = match &typed {
+                    Some(t) => self.tokens.check(t).or_else(|| {
+                        self.tokens.reload();
+                        self.tokens.check(t)
+                    }),
+                    None => self.device(req),
+                };
+                match device {
+                    Some(d) => match self.oauth.finish(&id, Some(&d)) {
+                        Some(to) => redirect(&to),
+                        None => message_page(400, "This page expired", "Start connecting again from the app."),
+                    },
+                    None => {
+                        std::thread::sleep(Duration::from_millis(600));
+                        let why = if typed.is_some() { "That token isn't valid here." } else { "Enter one of your device tokens (or log in to the Pinboard web page in this browser first)." };
+                        approve_page(&id, &p, Some(why))
+                    }
+                }
+            }
+            (Method::Post, "/oauth/token") => {
+                let body = Self::body(req).unwrap_or_default();
+                let ctype = Self::header(req, "Content-Type").unwrap_or("");
+                let f = if ctype.contains("json") {
+                    serde_json::from_slice::<std::collections::HashMap<String, Value>>(&body)
+                        .map(|m| m.into_iter().filter_map(|(k, v)| v.as_str().map(|s| (k, s.to_string()))).collect())
+                        .unwrap_or_default()
+                } else {
+                    oauth::parse_form(&String::from_utf8_lossy(&body))
+                };
+                let basic = oauth::basic_auth(Self::header(req, "Authorization"));
+                match self.oauth.token(&f, basic) {
+                    Ok(v) => no_store(json_reply(200, &v)),
+                    Err((code, e)) => no_store(json_reply(code, &e)),
+                }
+            }
+            (Method::Post, "/mcp") => self.mcp(req, &base),
+            (_, "/mcp") => reply(405, b"POST JSON-RPC messages here (no event stream).".to_vec(), "text/plain").with_header(header("Allow", "POST")),
+            _ => return None,
+        })
+    }
+
+    /// MCP over HTTP: JSON-RPC messages in, JSON answers out. Needs an OAuth access token (the
+    /// claude.ai connector) or a device token. The tools see only boards shared with AI.
+    fn mcp(&self, req: &mut Request, base: &str) -> Reply {
+        let bearer = Self::header(req, "Authorization").and_then(|v| v.strip_prefix("Bearer ")).map(|t| t.trim().to_string());
+        let who = bearer.as_deref().and_then(|t| self.oauth.check(t).map(|g| g.client_name).or_else(|| self.tokens.check(t)));
+        if who.is_none() {
+            let challenge = format!("Bearer resource_metadata=\"{base}/.well-known/oauth-protected-resource\", scope=\"boards\"");
+            return json_reply(401, &json!({"error": "invalid_token", "error_description": "Connect Pinboard first (OAuth), or send a device token"})).with_header(header("WWW-Authenticate", &challenge));
+        }
+        let msg = match Self::body_json(req) {
+            Ok(v) => v,
+            Err(_) => return json_reply(400, &json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32700, "message": "parse error"}})),
+        };
+        let before: BTreeMap<String, u64> = self.store.list().map(|l| l.into_iter().map(|b| (b.id, b.updated)).collect()).unwrap_or_default();
+        let answer = match &msg {
+            Value::Array(batch) => {
+                let r: Vec<Value> = batch.iter().filter_map(|m| pinboard_mcp::handle_as(&self.store, m, false)).collect();
+                (!r.is_empty()).then_some(Value::Array(r))
+            }
+            m => pinboard_mcp::handle_as(&self.store, m, false),
+        };
+        // Tell open apps and pages about boards the AI changed.
+        let after: BTreeMap<String, u64> = self.store.list().map(|l| l.into_iter().map(|b| (b.id, b.updated)).collect()).unwrap_or_default();
+        if before.keys().ne(after.keys()) {
+            self.boards_changed();
+        }
+        for (id, t) in &after {
+            if before.get(id) != Some(t) {
+                self.changed(id);
+            }
+        }
+        match answer {
+            Some(v) => json_reply(200, &v),
+            None => reply(202, Vec::new(), "text/plain"),
+        }
+    }
+
     /// Answers one request.
     pub fn handle(&self, mut req: Request) {
         let url = req.url().to_string();
@@ -230,6 +429,11 @@ impl Server {
             } else {
                 error(403, "use https")
             };
+            let _ = req.respond(r);
+            return;
+        }
+
+        if let Some(r) = self.connector(&mut req, &method, &path, &url) {
             let _ = req.respond(r);
             return;
         }

@@ -81,6 +81,10 @@ The MCP server can't change these settings. Boards Claude creates itself start o
 claude mcp add --scope user pinboard -- pinboard-mcp
 ```
 
+**claude.ai and the Claude apps** (with your boards on `pinboard-server`): add a custom
+connector with the URL `https://<your server>/mcp` and approve it with a device token
+([details](docs/connect-ai.md#claudeai-and-the-claude-apps-connector)).
+
 **Claude Desktop** (`claude_desktop_config.json`):
 
 ```json
