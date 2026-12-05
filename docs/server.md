@@ -7,15 +7,17 @@ can open it, with no app installed.
 It runs in a container. These steps use **Podman** on Debian; Docker works the same way
 (replace `podman` with `docker`).
 
-> Status: the server and the web page work. Syncing the desktop and Android apps with it, the
-> claude.ai connector and the public HTTPS setup are the next steps (issue #12).
+> Status: the server and the web page work. Syncing the desktop and Android apps with it and the
+> claude.ai connector are the next steps (issue #12).
+
+It listens on port 8787 inside the container. If that port is taken on your server, publish
+another one, e.g. `-p 8790:8787` (`PublishPort=8790:8787` in the Quadlet file).
 
 ## 1. Get the image
 
-**Pull it** (built and tested by GitHub Actions on every change to `main`):
+**Pull it** (built and tested by GitHub Actions on every change to `main`, x86_64):
 
 ```sh
-podman login ghcr.io          # GitHub user name + a token with "read:packages" (the repository is private)
 podman pull ghcr.io/luminoowo/pinboard-server:latest
 ```
 
@@ -89,7 +91,19 @@ podman exec pinboard pinboard-server token rm "phone"     # e.g. a lost phone
 A token is shown only once; only its hash is stored. Open `http://<server>:8787/`, paste a token,
 and you're in. The browser remembers the login (a cookie) until you log out (⚙ Settings).
 
-## 4. Good to know
+## 4. Reach it from anywhere (HTTPS)
+
+Keep the port private and put HTTPS in front. Two easy ways:
+
+- **Cloudflare Tunnel** (needs a domain on Cloudflare): in Zero Trust → Networks → Tunnels, pick or
+  create a tunnel running on the server, add a *Public hostname* such as `pinboard.example.com`
+  with the service `HTTP` → `localhost:8787` (or the port you published).
+- **Tailscale** (no domain): `tailscale serve --bg 8787` makes it reachable at
+  `https://<server>.<tailnet>.ts.net` for your own devices; `tailscale funnel` makes it public.
+
+Every request still needs a device token, wherever it comes from.
+
+## 5. Good to know
 
 - **Live:** changes from other devices and tabs show up on their own (within about a second).
 - **On the web page** there are no file pins from your computer and no video conversion: those

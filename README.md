@@ -92,9 +92,15 @@ or `C:\\...\\pinboard-mcp.exe`) if it isn't on your `PATH`.
 
 ## On your own server
 
-`pinboard-server` keeps the boards on an always-on machine (in a Podman/Docker container) and
-serves them as a web page; syncing the apps with it is in progress (#12). See
+`pinboard-server` keeps the boards on an always-on machine (a home server or a small VPS, in a
+Podman or Docker container) and serves them as a web page, so any browser can open them. One
+token per device. Syncing the apps with it is in progress (#12). Setup:
 [docs/server.md](docs/server.md).
+
+```sh
+podman run -d --name pinboard -p 8787:8787 -v pinboard-data:/data ghcr.io/luminoowo/pinboard-server:latest
+podman exec pinboard pinboard-server token add "my phone"
+```
 
 ## Where boards live
 
@@ -112,7 +118,8 @@ boards go to `<data>/trash/`. `pin path` prints the folder in use.
 
 ## Install
 
-Builds are made by GitHub Actions (Actions → Release builds, or the Releases page):
+Builds are on the [Releases page](https://github.com/LuminoOwO/pinboard-proto/releases) (the `dev`
+pre-release is the latest Linux build of `main`); GitHub Actions makes them all:
 
 - **Linux** (`.deb`, `.rpm`, `.tar.gz`; x86_64 and ARM): runs on Chromium, which
   brings its own GPU-accelerated engine (WebKitGTK draws without the GPU on
@@ -144,8 +151,9 @@ Linux development files: Debian/Ubuntu/Mint
 `sudo apt install build-essential pkg-config libgtk-4-dev libgtk-3-dev libwebkit2gtk-4.1-dev librsvg2-dev libxdo-dev libssl-dev`.
 
 The Chromium build uses Tauri's unreleased CEF runtime, pinned in
-`scripts/chromium.py` (same setup as vrc-friend-map); `scripts/build-linux.sh`
-switches the build to it and back. `--webkit` builds the WebKitGTK version.
+`scripts/chromium.py`; `scripts/build-linux.sh` switches the build to it and back.
+`--webkit` builds the WebKitGTK version. More in [docs/development.md](docs/development.md)
+(how it's built, the data format, checks).
 
 ### Layout
 

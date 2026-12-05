@@ -1,0 +1,142 @@
+# Developing Pinboard
+
+How the code is put together, how to build and test it, and why some things are the way they are.
+
+## Why it's built this way
+
+- **Look: Windows 7 ([7.css](https://khang-nd.github.io/7.css/)) around a cork pinwall, light and
+  dark.** New UI uses 7.css parts (`.window`, `.title-bar`, buttons, `ul[role=menu]`) and has to
+  work in both themes and at phone width.
+- **Rust + Tauri 2**, so one app runs on Linux, Windows and Android.
+- **Linux runs on Chromium (Tauri's unreleased CEF runtime), not WebKitGTK.** WebKitGTK turns off
+  hardware acceleration on many systems (e.g. NVIDIA on X11), so big boards crawl there.
+- **No WebGL or canvas board.** The board is plain DOM plus one SVG layer for strings, moved with a
+  CSS transform. Only the cork texture is painted once into a canvas and used as a background.
+- **No frontend framework** (TypeScript + Vite + 7.css).
+- **Plain files as storage**, shared by the app, the `pin` command, the MCP server and the sync
+  server, with a file lock per board. Easy to back up, sync or keep in git.
+- **AI pins land in a "From Claude" tray** (`inbox: true`) unless the AI gives a position or a
+  folder, so it never rearranges your board.
+
+## Layout
+
+```
+crates/pinboard-core    model.rs (Board, Pin, Edge, merge, AI rules), store.rs (data folder, locks,
+                        assets, search, sync_in), ops.rs (the board operations, run by name with dispatch)
+crates/pin-cli          the `pin` command
+crates/pinboard-mcp     `pinboard-mcp`: stdio MCP server (tools.rs), applies the AI sharing rules
+crates/pinboard-server  `pinboard-server`: sync API, device tokens, serves the web page
+src-tauri/              the app: lib.rs (commands, pinasset:// and pinfile:// schemes), watch.rs (folder
+                        watcher), video.rs (optional ffmpeg conversion)
+  chromium/             Cargo.lock for the Chromium build + patches for Tauri's CEF runtime and winit-gtk4
+src/                    main.ts (board, interactions, panels), api.ts (Tauri, server or browser mock),
+                        mock.ts, ui.ts (dialogs, menus), viewer.ts, settings.ts, cork.ts, style.css, types.ts
+scripts/                build-linux.sh, run-chromium.sh, chromium.py, fetch-cef.py
+packaging/linux/        .desktop file, per-user install.sh for the tarball
+packaging/server/       Containerfile + smoke-test.sh
+.github/workflows/      ci.yml (tests), release.yml (Linux x86 + ARM, Windows, Android), server.yml (image)
+```
+
+## Data
+
+`<data>/boards/<id>/board.json` + `<data>/boards/<id>/assets/<pictures>`, `<data>/config.json`
+(default board), deleted boards in `<data>/trash/`. `<data>` is `$PINBOARD_DIR`, else the folder
+chosen in Settings (`~/.config/pinboard/location`), else `~/.local/share/pinboard` on Linux and
+`%APPDATA%\pinboard` on Windows.
+
+- **Board:** `format, id, name, rev (+1 per save), created, updated, meta_updated, ai_share, pins[],
+  edges[], deleted{id → ms}, next`.
+- **Pin:** `id, kind (note|link|image|file|dir|folder), x, y, w, h, title, text, url, path, asset,
+  color, parent, folded, inbox, ai (open|read_only|hidden), by, created, updated`.
+  Pins inside folders keep board coordinates; moving a folder moves what's inside.
+- **Edge:** `id, from, to, label, updated`. No duplicates in either direction.
+- **Ids** get a random tail (`p15k3x`) and pictures a content fingerprint (`cat-1a2b3c4d.png`), so
+  devices working offline never collide.
+- **Every write** goes through `Store::update`: lock `<board>/.lock`, load, change, `rev + 1`,
+  atomic write (temp file + rename).
+- **Sync:** `Board::merge` merges two copies pin by pin and line by line; the newer `updated` wins,
+  ties are settled by content so every device picks the same; removals are kept as tombstones in
+  `deleted`. Merging is order-independent and idempotent. Device clocks decide "newer".
+- **AI access:** `ai_share` per board (off by default) and `ai` per pin; folders pass their rule on
+  and the strictest wins (`Board::ai_rule`, `Board::ai_view`). Only the app and `pin` can change them.
+
+## The app
+
+- Tauri commands live in `src-tauri/src/lib.rs` and mostly call `pinboard_core::ops`; each returns
+  the whole board after the change.
+- Pictures are served through `pinasset://`, pinned media files through `pinfile://` (with HTTP
+  Range for seeking).
+- The desktop app watches the data folder and redraws when `rev` changes, so changes from `pin`
+  and the MCP server show up live.
+- Undo/redo: the app diffs the board before and after each change and sends the old or new
+  versions of just those pins and lines back with `put_back`. Changes from other tools in between
+  survive. History is per board, in memory, 100 steps.
+- `api.ts` picks a backend: Tauri in the app, `pinboard-server` when the page is served by it
+  (`/api/ping`), otherwise `mock.ts` with sample data (`npm run dev`).
+
+## The server
+
+`crates/pinboard-server` (tiny_http, a thread per request; guide in [server.md](server.md)):
+
+- `GET /api/ping`, `POST /api/login` / `logout` (cookie), otherwise `Authorization: Bearer <token>`.
+  Tokens are made with `pinboard-server token add <name>`; only SHA-256 hashes are stored in
+  `<data>/.server/tokens.json`.
+- `GET /api/boards`, `GET /api/boards/:id`, `POST /api/boards/:id/sync` (send your copy, get the
+  merged one back), `DELETE /api/boards/:id` (deleted boards answer 410 to old copies),
+  `GET`/`PUT /api/boards/:id/assets/:file`.
+- `POST /api/cmd/:name` runs an app command for the web page (`ops::dispatch`; local file paths
+  are refused).
+- `GET /api/changes?since=N`: long poll, answers when something changes or after 25 s.
+
+## Building
+
+Debian/Ubuntu:
+
+```sh
+sudo apt install -y build-essential pkg-config git python3 curl file rpm patchelf \
+  libgtk-4-dev libgtk-3-dev libwebkit2gtk-4.1-dev librsvg2-dev libxdo-dev libssl-dev
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+# Node.js 22+
+npm install
+```
+
+- `npm run dev`: the board in a browser with sample data (nothing is saved).
+- `npm run tauri dev`: the app on WebKitGTK (fine for quick work).
+- `npm run chromium`: the app on Chromium, like the packages. The first run downloads CEF (~1 GB)
+  and builds Tauri's CLI from the pinned commit into `.tools/`.
+- `scripts/build-linux.sh deb|all|tarball|none` (`--webkit` for the WebKitGTK build). It runs
+  `scripts/chromium.py apply`, which switches `src-tauri/Cargo.toml` and the lock to the pinned
+  `feat/cef` Tauri with the patches, builds, then switches back. **Never commit the applied state.**
+- After changing app dependencies, refresh the Chromium lockfile:
+  `python3 scripts/chromium.py apply && (cd src-tauri && cargo metadata --features chromium >/dev/null) && cp src-tauri/Cargo.lock src-tauri/chromium/Cargo.lock && python3 scripts/chromium.py revert`
+- Server image: `podman build -f packaging/server/Containerfile .`
+- Android: Android Studio (SDK + NDK), JDK 17, the Android Rust targets, then
+  `npx tauri android init` and `npx tauri android dev`.
+
+Use a throwaway data folder while testing, so your real boards stay untouched:
+`PINBOARD_DIR=/tmp/pb-test npm run chromium`.
+
+## Checks
+
+```sh
+cargo test --workspace                              # core, pin, MCP server, sync server
+cargo test --manifest-path src-tauri/Cargo.toml     # the app
+cargo clippy --workspace
+npm run build
+```
+
+CI runs these on every push. Release builds run on tags `v*`, on branches named
+`build-check/<anything>` and by hand (Actions → Release builds). A `v*` tag must match the version,
+which lives in `package.json`, `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml` and the workspace
+`Cargo.toml` (change them together).
+
+Android signing: without the secrets `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`,
+`ANDROID_KEY_ALIAS` (and `ANDROID_KEY_PASSWORD`), each APK gets a one-off key.
+
+## Known limits
+
+- The Chromium (CEF) build has no H.264/AAC, so many `.mp4` files only play after conversion
+  (Settings → Video, needs ffmpeg). WebM/VP9/AV1 play directly.
+- Links dragged from other programs into the Linux app go through a patched winit-gtk4 drop handler
+  (`src-tauri/chromium/patches/winit-gtk4/`); only the address arrives, not the title.
+- Notes and cards can't be resized yet; link pins don't fetch titles or previews.
