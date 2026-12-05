@@ -122,6 +122,10 @@ on Android the app's own data folder.
 - `npm run tauri dev` = WebKitGTK dev build (devUrl localhost:1430, Vite).
 - Refresh the Chromium lockfile after changing app dependencies:
   `python3 scripts/chromium.py apply && (cd src-tauri && cargo metadata --features chromium >/dev/null) && cp src-tauri/Cargo.lock src-tauri/chromium/Cargo.lock && python3 scripts/chromium.py revert`
+- Quick Linux builds for the user: `scripts/build-linux.sh deb` on the Claude laptop container (~5 min; its
+  binaries need glibc ≤ 2.39, fine for Mint 22), uploaded as the GitHub pre-release `dev` (replaced each time):
+  https://github.com/LuminoOwO/pinboard-proto/releases/tag/dev . Install with `sudo dpkg -i …` while the
+  version is still 0.1.0.
 - GitHub Actions `Release builds` runs on tags `v*`, branches `build-check/**`, and manual
   "Run workflow". Artifacts: `linux-ubuntu-24.04` (deb ~138 MB, rpm, tarball, cli tarball),
   `linux-ubuntu-24.04-arm`, `windows` (NSIS setup, portable exe, cli zip), `android` (APK).
