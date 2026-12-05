@@ -344,6 +344,9 @@ html[data-strings="hidden"] #strings, html[data-strings="hidden"] #tags, html[da
 
 /* Settings window */
 #settings fieldset { margin: 0 0 6px; }
+/* 7.css draws the fieldset's inner highlight as a white box-shadow, which (unlike the border) runs
+   straight through the legend; invisible on light windows, a line through the heading in dark. */
+:root[data-theme="dark"] fieldset { border-color: #46525e; box-shadow: none; }
 #settings .set-hint { margin: 0 0 8px; opacity: 0.85; }
 #settings .set-ff { margin: 4px 0 8px 22px; font-size: 11px; }
 #settings .set-ff.ok { color: #2a7a2a; }
