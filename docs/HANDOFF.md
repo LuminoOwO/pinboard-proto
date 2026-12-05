@@ -225,6 +225,12 @@ Not tested yet (good first jobs on the new PC):
     drop between programs doesn't happen at all): 10/10. The pin gets the address only (no title) on this
     path. Tab drags untested (couldn't drag a tab out of Playwright's Firefox). To see what a drag offers,
     a tiny GTK4 probe window helps (pinboard-work/dndprobe.py on the Claude container).
+20. Video conversion (#8): src-tauri/src/video.rs + src/settings.ts. Per-computer settings in the app's
+    config folder (`settings.json`, not the shared data folder): off by default; when = button / play /
+    background; keep N days after last played; cache size limit (MB, least recently played first); cache
+    folder (default: app cache dir / video); ffmpeg program. ffmpeg → WebM (VP9 realtime + Opus), progress
+    via `video-progress` events, served as `pinfile://…?transcoded`. Cache key = FNV-1a of path+size+mtime.
+    Tested end to end in the real Chromium app with the user's H.264/AAC clip (curt.mp4).
 13. ~~All dialogs were invisible~~ (7.css hides `.window[role=dialog]` unless it's the URL `:target`, and
     its selector beat `.pb-dialog`): fixed. Link, File, Folder, Edit, Rename, Delete… dialogs show again.
     If the user's installed 0.1.0 build has no dialogs, that's why.

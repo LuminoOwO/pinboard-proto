@@ -79,6 +79,11 @@ function addPin(b: Board, n: NewPin): Pin {
   return pin;
 }
 
+// Settings and the video cache, for the browser preview (the app keeps them in Rust).
+export const mockEvents = new EventTarget();
+const mockSettings = { video: { transcode: false, when: "button", cache_dir: "", keep_days: 30, max_mb: 2048, ffmpeg: "" } };
+const converted = new Set<string>();
+
 export async function mock(cmd: string, a: Record<string, any>): Promise<unknown> {
   await new Promise((r) => setTimeout(r, 5));
   switch (cmd) {
@@ -154,6 +159,31 @@ export async function mock(cmd: string, a: Record<string, any>): Promise<unknown
       for (const e of r.edges) if (!b.edges.some((x) => x.id === e.id)) b.edges.push(e);
       return save(b);
     }
+    case "get_settings":
+      return structuredClone(mockSettings);
+    case "set_settings":
+      mockSettings.video = structuredClone(a.settings.video);
+      return null;
+    case "video_info":
+      return { ffmpeg: "ffmpeg version 7.1 (browser preview)", cache_dir: mockSettings.video.cache_dir || "~/.cache/io.github.luminoowo.pinboard/video", default_cache_dir: "~/.cache/io.github.luminoowo.pinboard/video", files: converted.size, bytes: converted.size * 4_800_000 };
+    case "video_cached":
+      return converted.has(`${a.board}/${a.id}`);
+    case "video_convert": {
+      if (!mockSettings.video.transcode) throw "Converting videos is switched off in the settings";
+      for (let i = 1; i <= 5; i++) {
+        await new Promise((r) => setTimeout(r, 80));
+        mockEvents.dispatchEvent(new CustomEvent("video-progress", { detail: { board: a.board, id: a.id, done: i / 5 } }));
+      }
+      converted.add(`${a.board}/${a.id}`);
+      return null;
+    }
+    case "video_cache_clear": {
+      const n = converted.size;
+      converted.clear();
+      return n;
+    }
+    case "video_cache_open":
+      return null;
     case "put_back": {
       const b = board(a.board);
       const drop = new Set(a.dropPins as string[]), dropE = new Set(a.dropEdges as string[]);

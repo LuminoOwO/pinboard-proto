@@ -29,5 +29,6 @@ export const icons = {
   stringsTop: `<svg viewBox="0 0 20 20" aria-hidden="true"><rect x="5" y="4" width="10" height="12" rx="1" fill="#fff6c8" stroke="#8a7a3a"/><path d="M2 15Q10 4 18 9" fill="none" stroke="#c62828" stroke-width="2"/></svg>`,
   stringsBehind: `<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2 15Q10 4 18 9" fill="none" stroke="#c62828" stroke-width="2"/><rect x="5" y="4" width="10" height="12" rx="1" fill="#fff6c8" stroke="#8a7a3a"/></svg>`,
   stringsHidden: `<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2 15Q10 4 18 9" fill="none" stroke="#c62828" stroke-width="2" stroke-dasharray="2 2.5" opacity=".55"/><path d="M4 4l12 12" stroke="#555" stroke-width="1.8" stroke-linecap="round"/></svg>`,
+  gear: `<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M8.6 1.5h2.8l.4 2.3 1.6.7 1.9-1.4 2 2-1.4 1.9.7 1.6 2.3.4v2.8l-2.3.4-.7 1.6 1.4 1.9-2 2-1.9-1.4-1.6.7-.4 2.3H8.6l-.4-2.3-1.6-.7-1.9 1.4-2-2 1.4-1.9-.7-1.6-2.3-.4V8.6l2.3-.4.7-1.6-1.4-1.9 2-2 1.9 1.4 1.6-.7z" fill="#b9c6d4" stroke="#4b5d70" stroke-width=".9" stroke-linejoin="round"/><circle cx="10" cy="10" r="3" fill="#f4f7fa" stroke="#4b5d70"/></svg>`,
   fit: `<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 7V3h4M13 3h4v4M17 13v4h-4M7 17H3v-4" fill="none" stroke="#2b5f8f" stroke-width="1.8"/></svg>`,
 };

@@ -2,7 +2,27 @@
 // `npm run dev` for layout work) it uses an in-memory board instead.
 
 import type { Board, BoardSummary, Change, Edge, NewPin, Pin, PinPatch, Removed } from "./types";
-import { mock } from "./mock";
+import { mock, mockEvents } from "./mock";
+
+/** Per-computer settings (the app's config folder, not the shared data folder). */
+export interface VideoSettings {
+  transcode: boolean;
+  when: "button" | "play" | "background";
+  cache_dir: string;
+  keep_days: number;
+  max_mb: number;
+  ffmpeg: string;
+}
+export interface Settings {
+  video: VideoSettings;
+}
+export interface CacheInfo {
+  ffmpeg: string | null;
+  cache_dir: string;
+  default_cache_dir: string;
+  files: number;
+  bytes: number;
+}
 
 export const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
@@ -42,6 +62,14 @@ export const api = {
   openPin: (board: string, id: string) => call<void>("open_pin", { board, id }),
   revealPin: (board: string, id: string) => call<void>("reveal_pin", { board, id }),
   info: () => call<{ data_dir: string; version: string; engine: string }>("app_info"),
+  getSettings: () => call<Settings>("get_settings"),
+  setSettings: (settings: Settings) => call<void>("set_settings", { settings }),
+  videoInfo: () => call<CacheInfo>("video_info"),
+  videoCached: (board: string, id: string) => call<boolean>("video_cached", { board, id }),
+  /** Converts a video pin's file with ffmpeg; resolves when done (progress: onVideoProgress). */
+  videoConvert: (board: string, id: string) => call<void>("video_convert", { board, id }),
+  videoCacheClear: () => call<number>("video_cache_clear"),
+  videoCacheOpen: () => call<void>("video_cache_open"),
 };
 
 /** URL of a picture in a board's assets folder. */
@@ -58,10 +86,22 @@ export function assetUrlNow(board: string, file: string): string {
   return convert ? convert(`${board}/${file}`, "pinasset") : "";
 }
 
-/** URL of the video/audio file a file pin points to (served by the app's pinfile:// scheme). */
-export function pinFileUrl(board: string, id: string): string {
-  if (!inTauri) return `/mock-media/${encodeURIComponent(id)}`; // browser preview: tests serve a sample here
-  return convert ? convert(`${board}/${id}`, "pinfile") : "";
+/** URL of the video/audio file a file pin points to (served by the app's pinfile:// scheme);
+ * `transcoded`: the WebM copy ffmpeg made of it. */
+export function pinFileUrl(board: string, id: string, transcoded = false): string {
+  const q = transcoded ? "?transcoded" : "";
+  if (!inTauri) return `/mock-media/${encodeURIComponent(id)}${q}`; // browser preview: tests serve a sample here
+  return convert ? convert(`${board}/${id}`, "pinfile") + q : "";
+}
+
+/** ffmpeg's progress while converting a video (done: 0..1). */
+export async function onVideoProgress(f: (p: { board: string; id: string; done: number }) => void): Promise<void> {
+  if (!inTauri) {
+    mockEvents.addEventListener("video-progress", (e) => f((e as CustomEvent).detail));
+    return;
+  }
+  const { listen } = await import("@tauri-apps/api/event");
+  await listen<{ board: string; id: string; done: number }>("video-progress", (e) => f(e.payload));
 }
 
 const MEDIA = /\.(mp4|m4v|webm|mkv|mov|ogv|avi)$/i;

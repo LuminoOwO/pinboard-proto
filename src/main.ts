@@ -1,6 +1,7 @@
 import "7.css/dist/7.css";
 import "./style.css";
-import { api, assetUrlNow, init, inTauri, isVideoPath, onBoardChanged, onFileDrop, pinFileUrl } from "./api";
+import { api, assetUrlNow, init, inTauri, isVideoPath, onBoardChanged, onFileDrop, onVideoProgress, pinFileUrl, type Settings } from "./api";
+import { openSettings } from "./settings";
 import type { Board, BoardSummary, Edge, Kind, Pin } from "./types";
 import { COLORS, FOLDED_H, FOLDED_W, FOLDER_H } from "./types";
 import { icons } from "./icons";
@@ -55,6 +56,7 @@ app.innerHTML = `
   <button id="b-connect" title="Connect two pins with string" aria-pressed="false">${icons.string}<span>String</span></button>
   <button id="b-tray" title="Pins Claude added, waiting for a spot" hidden>${icons.claude}<span>From Claude</span><b id="tray-count"></b></button>
   <button id="b-theme" title="Light / dark"></button>
+  <button id="b-settings" title="Settings" aria-label="Settings">${icons.gear}</button>
 </div>
 <div class="hud hud-br">
   <span class="seg" role="group" aria-label="Strings">
@@ -250,9 +252,10 @@ function inner(p: Pin): string {
     case "file":
       if (isVideoPath(p.path)) {
         // Preview: the frame half a second in. ▶ plays it right in the card; double-click opens the player.
-        return `${pushpin}${claude}<div class="card video"><div class="vid"><video preload="metadata" muted playsinline src="${esc(pinFileUrl(b.id, p.id))}#t=0.5"></video>
+        const conv = transcoded.has(`${b.id}/${p.id}`);
+        return `${pushpin}${claude}<div class="card video"><div class="vid"><video preload="metadata" muted playsinline src="${esc(pinFileUrl(b.id, p.id, conv))}#t=0.5"></video>
           <button class="play" data-play title="Play" aria-label="Play">▶</button>
-          <div class="v-err">Can't play this format here. <button data-ext>Open in default app</button></div></div>
+          <div class="v-err"></div></div>
           <div class="ttl">${esc(p.title || baseName(p.path))}</div><div class="sub" title="${esc(p.path)}">${esc(p.path)}</div></div>`;
       }
       return tile(p, pushpin + claude);
@@ -780,7 +783,7 @@ function openPin(id: string) {
   if (p.kind === "note") return editNote(id);
   if (p.kind === "folder") return run(() => api.fold(S.board!.id, id, !p.folded));
   if (p.kind === "image") return viewPicture(id);
-  if (p.kind === "file" && isVideoPath(p.path)) return openPlayer({ id, src: pinFileUrl(S.board!.id, id), title: p.title || baseName(p.path) }, openExternal);
+  if (p.kind === "file" && isVideoPath(p.path)) return playVideo(id);
   openExternal(id);
 }
 
@@ -862,6 +865,7 @@ function planeMenu(x: number, y: number) {
     undoItem("undo"),
     undoItem("redo"),
     { label: "Keyboard shortcuts", hint: "?", run: showKeys },
+    { label: "Settings…", icon: icons.gear, run: showSettings },
   ]);
 }
 
@@ -1265,9 +1269,113 @@ plane.addEventListener("contextmenu", (e) => {
   else planeMenu(e.clientX, e.clientY);
 });
 
+// ---------- videos the engine can't play: ffmpeg conversion (settings) ----------
+let settings: Settings | null = null;
+/** Video pins ("board/id") that play their converted copy. */
+const transcoded = new Set<string>();
+/** Conversions running now ("board/id" → 0..1). */
+const converting = new Map<string, number>();
+const vkey = (id: string) => `${S.board!.id}/${id}`;
+const vidOf = (id: string) => pinsEl.querySelector<HTMLElement>(`[data-id="${id}"] .vid`);
+
+function showSettings() {
+  openSettings((s) => {
+    settings = s;
+    // Re-check the videos that couldn't play, with the new settings.
+    pinsEl.querySelectorAll<HTMLElement>(".vid.failed").forEach((v) => videoFailed((v.closest(".pin") as HTMLElement).dataset.id!));
+  });
+}
+
+/** The note on a video card that can't play (buttons: convert, convert+play, settings, open). */
+function videoNote(id: string, text: string, buttons: ("convert" | "play" | "settings" | "ext")[]) {
+  const el = vidOf(id)?.querySelector<HTMLElement>(".v-err");
+  if (!el) return;
+  const b = {
+    convert: `<button data-convert>Convert to play here</button>`,
+    play: `<button data-convert data-convert-play>▶ Convert and play</button>`,
+    settings: `<button data-settings>Settings…</button>`,
+    ext: `<button data-ext>Open in default app</button>`,
+  };
+  el.innerHTML = `<span>${esc(text)}</span><span class="v-btns">${buttons.map((k) => b[k]).join("")}</span>`;
+}
+
+function showProgress(id: string) {
+  const el = vidOf(id)?.querySelector<HTMLElement>(".v-err");
+  const done = converting.get(vkey(id)) ?? 0;
+  if (el) el.innerHTML = `<span>Converting… ${Math.round(done * 100)} %</span><div role="progressbar" class="v-prog"><div style="width:${Math.round(done * 100)}%"></div></div>`;
+}
+
+async function videoFailed(id: string) {
+  if (!S.board) return;
+  const key = vkey(id);
+  if (transcoded.has(key)) return videoNote(id, "Can't play this video here, even converted.", ["ext"]);
+  if (converting.has(key)) return showProgress(id);
+  const v = settings?.video;
+  if (!v?.transcode) return videoNote(id, "Can't play this format here. Converting it with ffmpeg can be switched on in Settings.", ["ext", "settings"]);
+  if (await api.videoCached(S.board.id, id).catch(() => false)) {
+    transcoded.add(key);
+    rendered.delete(id);
+    return render();
+  }
+  if (v.when === "background") return convertVideo(id);
+  videoNote(id, "Can't play this format here.", [v.when === "play" ? "play" : "convert", "ext"]);
+}
+
+/** Converts a video pin with ffmpeg, then switches its card to the copy (and plays it if asked). */
+async function convertVideo(id: string, thenPlay = false) {
+  const b = S.board!.id, key = `${b}/${id}`;
+  if (converting.has(key)) return;
+  converting.set(key, 0);
+  showProgress(id);
+  try {
+    await api.videoConvert(b, id);
+    converting.delete(key);
+    transcoded.add(key);
+    if (S.board?.id !== b) return;
+    rendered.delete(id);
+    render();
+    if (thenPlay) playInCard(id);
+  } catch (err) {
+    converting.delete(key);
+    videoNote(id, String(err), ["ext"]);
+  }
+}
+
+function playInCard(id: string) {
+  const vid = vidOf(id), v = vid?.querySelector("video");
+  if (!v) return;
+  v.controls = true;
+  v.muted = false;
+  vid!.querySelector("[data-play]")?.remove();
+  v.play().catch(() => {});
+}
+
+/** Double-click on a video: the full-window player (converting first when the settings say so). */
+async function playVideo(id: string) {
+  const p = byId(id);
+  if (!p) return;
+  const key = vkey(id);
+  const failed = vidOf(id)?.classList.contains("failed");
+  if (failed && !transcoded.has(key) && settings?.video.transcode && settings.video.when !== "button") {
+    await convertVideo(id);
+    if (!transcoded.has(key)) return;
+  }
+  openPlayer({ id, src: pinFileUrl(S.board!.id, id, transcoded.has(key)), title: p.title || baseName(p.path) }, openExternal);
+}
+
+onVideoProgress(({ board, id, done }) => {
+  if (!converting.has(`${board}/${id}`)) return;
+  converting.set(`${board}/${id}`, done);
+  if (S.board?.id === board) showProgress(id);
+});
+api.getSettings().then((s) => (settings = s)).catch(() => {});
+
 // A video the engine can't decode: say so in its card, with a way out.
 pinsEl.addEventListener("error", (e) => {
-  if (e.target instanceof HTMLVideoElement) e.target.closest(".vid")?.classList.add("failed");
+  if (!(e.target instanceof HTMLVideoElement)) return;
+  e.target.closest(".vid")?.classList.add("failed");
+  const id = (e.target.closest(".pin") as HTMLElement | null)?.dataset.id;
+  if (id) videoFailed(id);
 }, true);
 
 // Clicks inside cards: checkboxes, fold buttons, links.
@@ -1284,6 +1392,8 @@ pinsEl.addEventListener("click", (e) => {
   if (!id) return;
   if (t.closest("[data-fold]")) run(() => api.fold(S.board!.id, id, true));
   if (t.closest("[data-ext]")) openExternal(id);
+  if (t.closest("[data-convert]")) convertVideo(id, !!t.closest("[data-convert-play]"));
+  if (t.closest("[data-settings]")) showSettings();
   const play = t.closest("[data-play]");
   if (play) {
     // Play in the card, with the player's own controls; the card can still be dragged by its title.
@@ -1833,6 +1943,7 @@ document.querySelectorAll<HTMLElement>("[data-sm]").forEach((b) =>
     setStringMode(b.dataset.sm === stringMode ? STRING_MODES[(STRING_MODES.indexOf(stringMode) + 1) % 3] : (b.dataset.sm as StringMode)),
   ),
 );
+$("b-settings").addEventListener("click", () => showSettings());
 $("b-theme").addEventListener("click", () => {
   const t: Theme = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
   document.documentElement.dataset.theme = t;

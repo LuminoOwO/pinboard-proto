@@ -9,6 +9,7 @@ mod glibpoll;
 mod gdk4_stubs;
 #[cfg(all(target_os = "linux", pb_gdk_no_wayland))]
 mod gdk_stubs;
+mod video;
 #[cfg(desktop)]
 mod watch;
 
@@ -16,11 +17,12 @@ use base64::Engine;
 use pinboard_core::{Board, BoardSummary, Edge, Kind, NewPin, Pin, PinPatch, Store};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use tauri::{Manager, State};
+use tauri::{Emitter, Manager, State};
 use tauri_plugin_opener::OpenerExt;
 
 struct App {
     store: Store,
+    video: video::Video,
 }
 
 type Res<T> = Result<T, String>;
@@ -337,6 +339,76 @@ fn engine() -> &'static str {
     }
 }
 
+#[tauri::command]
+fn get_settings(app: State<App>) -> video::Settings {
+    app.video.settings()
+}
+
+#[tauri::command]
+fn set_settings(app: State<App>, settings: video::Settings) -> Res<()> {
+    app.video.save(settings)
+}
+
+#[tauri::command]
+async fn video_info(app: State<'_, App>) -> Res<video::CacheInfo> {
+    Ok(app.video.info())
+}
+
+/// The file behind a video pin.
+fn pinned_video(app: &App, board: &str, id: &str) -> Res<PathBuf> {
+    let b = app.store.load(board).map_err(e)?;
+    let p = b.pin(id).ok_or("no such pin")?;
+    let path = p.path.clone().filter(|_| p.kind == Kind::File).ok_or("not a file pin")?;
+    media_type(&path).ok_or("not a video")?;
+    Ok(PathBuf::from(path))
+}
+
+#[tauri::command]
+fn video_cached(app: State<App>, board: String, id: String) -> Res<bool> {
+    Ok(app.video.cached(&pinned_video(&app, &board, &id)?).is_some())
+}
+
+#[derive(Clone, Serialize)]
+struct Progress {
+    board: String,
+    id: String,
+    done: f64,
+}
+
+/// Converts a video pin's file to WebM (ffmpeg), sending `video-progress` events; returns when done.
+#[tauri::command]
+async fn video_convert(handle: tauri::AppHandle, board: String, id: String) -> Res<()> {
+    let src = pinned_video(&handle.state::<App>(), &board, &id)?;
+    let h = handle.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let app = h.state::<App>();
+        let last = std::cell::Cell::new(-1.0f64);
+        app.video
+            .convert(&src, |done| {
+                // Every whole percent is plenty.
+                if (done * 100.0).floor() > (last.get() * 100.0).floor() {
+                    last.set(done);
+                    let _ = h.emit("video-progress", Progress { board: board.clone(), id: id.clone(), done });
+                }
+            })
+            .map(|_| ())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn video_cache_clear(app: State<App>) -> usize {
+    app.video.clear()
+}
+
+#[tauri::command]
+fn video_cache_open(handle: tauri::AppHandle, app: State<App>) -> Res<()> {
+    let dir = app.video.cache_dir();
+    std::fs::create_dir_all(&dir).map_err(|x| x.to_string())?;
+    handle.opener().open_path(dir.to_string_lossy(), None::<&str>).map_err(|x| x.to_string())
+}
+
 /// Media type of a video/audio file by its extension; `None` for everything else.
 fn media_type(path: &str) -> Option<&'static str> {
     Some(match path.rsplit('.').next()?.to_lowercase().as_str() {
@@ -357,7 +429,7 @@ fn media_type(path: &str) -> Option<&'static str> {
 
 /// pinfile://localhost/<board>/<pin id>: the video/audio file a file pin points to, with HTTP
 /// Range support so players can seek. Only files that are pinned, and only media types, are served.
-fn pinned_file_response(store: &Store, req: &tauri::http::Request<Vec<u8>>) -> tauri::http::Response<Vec<u8>> {
+fn pinned_file_response(store: &Store, video: &video::Video, req: &tauri::http::Request<Vec<u8>>) -> tauri::http::Response<Vec<u8>> {
     use std::io::{Read, Seek, SeekFrom};
     const CHUNK: u64 = 4 << 20;
     let bad = |code: u16| tauri::http::Response::builder().status(code).body(Vec::new()).expect("response");
@@ -371,7 +443,17 @@ fn pinned_file_response(store: &Store, req: &tauri::http::Request<Vec<u8>>) -> t
     }
     let Ok(b) = store.load(board) else { return bad(404) };
     let Some(path) = b.pin(id).filter(|p| p.kind == Kind::File).and_then(|p| p.path.clone()) else { return bad(404) };
-    let Some(mime) = media_type(&path) else { return bad(403) };
+    let Some(mut mime) = media_type(&path) else { return bad(403) };
+    // `?transcoded`: the WebM copy ffmpeg made of it (video.rs).
+    let mut path = path;
+    if req.uri().query().is_some_and(|q| q.split('&').any(|kv| kv == "transcoded")) {
+        let Some(copy) = video.cached(Path::new(&path)) else { return bad(404) };
+        if !req.headers().get("range").and_then(|v| v.to_str().ok()).is_some_and(|r| !r.starts_with("bytes=0-")) {
+            video::Video::touch(&copy);
+        }
+        path = copy.to_string_lossy().into_owned();
+        mime = "video/webm";
+    }
     let Ok(mut f) = std::fs::File::open(&path) else { return bad(404) };
     let len = f.metadata().map(|m| m.len()).unwrap_or(0);
     if len == 0 {
@@ -512,7 +594,7 @@ pub fn run() {
         })
         .register_uri_scheme_protocol("pinfile", |ctx, req| {
             let app = ctx.app_handle().state::<App>();
-            pinned_file_response(&app.store, &req)
+            pinned_file_response(&app.store, &app.video, &req)
         })
         .setup(|app| {
             // Desktop: the shared data folder (the same one `pin` and the MCP server use).
@@ -523,7 +605,10 @@ pub fn run() {
             let store = Store::open(app.path().app_data_dir()?.join("pinboard"))?;
             #[cfg(desktop)]
             watch::start(app.handle().clone(), store.root().to_path_buf());
-            app.manage(App { store });
+            // Settings and the video cache are per computer (not in the shared, maybe synced, data folder).
+            let video = video::Video::new(app.path().app_config_dir()?, app.path().app_cache_dir()?.join("video"));
+            video.cleanup();
+            app.manage(App { store, video });
             #[cfg(all(target_os = "linux", feature = "chromium"))]
             glibpoll::install();
             Ok(())
@@ -542,6 +627,13 @@ pub fn run() {
             remove_pins,
             restore,
             put_back,
+            get_settings,
+            set_settings,
+            video_info,
+            video_cached,
+            video_convert,
+            video_cache_clear,
+            video_cache_open,
             connect,
             disconnect,
             fold,
