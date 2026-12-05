@@ -1075,7 +1075,6 @@ dependencies = [
 [[package]]
 name = "dpi"
 version = "0.1.2"
-source = "git+https://github.com/tauri-apps/winit-gtk4?branch=master#3d7c7cd19d3c752f75762ceea535444e63bdf8de"
 dependencies = [
  "serde",
 ]
@@ -5470,7 +5469,6 @@ checksum = "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec"
 [[package]]
 name = "winit"
 version = "0.31.0-beta.2"
-source = "git+https://github.com/tauri-apps/winit-gtk4?branch=master#3d7c7cd19d3c752f75762ceea535444e63bdf8de"
 dependencies = [
  "bitflags 2.13.2",
  "cfg_aliases",
@@ -5494,7 +5492,6 @@ dependencies = [
 [[package]]
 name = "winit-android"
 version = "0.31.0-beta.2"
-source = "git+https://github.com/tauri-apps/winit-gtk4?branch=master#3d7c7cd19d3c752f75762ceea535444e63bdf8de"
 dependencies = [
  "android-activity",
  "bitflags 2.13.2",
@@ -5509,7 +5506,6 @@ dependencies = [
 [[package]]
 name = "winit-appkit"
 version = "0.31.0-beta.2"
-source = "git+https://github.com/tauri-apps/winit-gtk4?branch=master#3d7c7cd19d3c752f75762ceea535444e63bdf8de"
 dependencies = [
  "bitflags 2.13.2",
  "block2",
@@ -5531,7 +5527,6 @@ dependencies = [
 [[package]]
 name = "winit-common"
 version = "0.31.0-beta.2"
-source = "git+https://github.com/tauri-apps/winit-gtk4?branch=master#3d7c7cd19d3c752f75762ceea535444e63bdf8de"
 dependencies = [
  "block2",
  "objc2",
@@ -5547,7 +5542,6 @@ dependencies = [
 [[package]]
 name = "winit-core"
 version = "0.31.0-beta.2"
-source = "git+https://github.com/tauri-apps/winit-gtk4?branch=master#3d7c7cd19d3c752f75762ceea535444e63bdf8de"
 dependencies = [
  "bitflags 2.13.2",
  "cursor-icon",
@@ -5562,7 +5556,6 @@ dependencies = [
 [[package]]
 name = "winit-gtk4"
 version = "0.31.0-beta.2"
-source = "git+https://github.com/tauri-apps/winit-gtk4?branch=master#3d7c7cd19d3c752f75762ceea535444e63bdf8de"
 dependencies = [
  "dpi",
  "gdk4-wayland",
@@ -5580,7 +5573,6 @@ dependencies = [
 [[package]]
 name = "winit-orbital"
 version = "0.31.0-beta.2"
-source = "git+https://github.com/tauri-apps/winit-gtk4?branch=master#3d7c7cd19d3c752f75762ceea535444e63bdf8de"
 dependencies = [
  "bitflags 2.13.2",
  "dpi",
@@ -5596,7 +5588,6 @@ dependencies = [
 [[package]]
 name = "winit-uikit"
 version = "0.31.0-beta.2"
-source = "git+https://github.com/tauri-apps/winit-gtk4?branch=master#3d7c7cd19d3c752f75762ceea535444e63bdf8de"
 dependencies = [
  "bitflags 2.13.2",
  "block2",
@@ -5616,7 +5607,6 @@ dependencies = [
 [[package]]
 name = "winit-web"
 version = "0.31.0-beta.2"
-source = "git+https://github.com/tauri-apps/winit-gtk4?branch=master#3d7c7cd19d3c752f75762ceea535444e63bdf8de"
 dependencies = [
  "atomic-waker",
  "bitflags 2.13.2",
@@ -5638,7 +5628,6 @@ dependencies = [
 [[package]]
 name = "winit-win32"
 version = "0.31.0-beta.2"
-source = "git+https://github.com/tauri-apps/winit-gtk4?branch=master#3d7c7cd19d3c752f75762ceea535444e63bdf8de"
 dependencies = [
  "bitflags 2.13.2",
  "cursor-icon",
@@ -5655,7 +5644,6 @@ dependencies = [
 [[package]]
 name = "winit-x11"
 version = "0.31.0-beta.2"
-source = "git+https://github.com/tauri-apps/winit-gtk4?branch=master#3d7c7cd19d3c752f75762ceea535444e63bdf8de"
 dependencies = [
  "bitflags 2.13.2",
  "bytemuck",

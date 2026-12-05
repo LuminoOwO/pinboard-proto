@@ -17,6 +17,10 @@ build takes Tauri from its `feat/cef` branch, pinned to one commit below.
 Tauri comes from a local checkout of that commit in .tools/tauri-src, with the
 fixes in src-tauri/chromium/patches/*.patch applied (fetched and patched by
 `apply`; every Tauri crate points at it, so there is only one copy of each).
+Tauri's windowing library on Linux, winit-gtk4, gets the same treatment: a
+checkout of the pinned commit in .tools/winit-gtk4-src with
+src-tauri/chromium/patches/winit-gtk4/*.patch applied, and every crate of it
+taken from there (they depend on each other by path).
 `revert` puts the copies back. scripts/build-linux.sh does both for you.
 Windows, macOS, Android and iOS never use this.
 """
@@ -30,6 +34,10 @@ REV = "9d1a5b176e337c8395362a4e7c99bac99b36a1d1"  # feat/cef, 2026-10-07
 PLUGINS_GIT = "https://github.com/tauri-apps/plugins-workspace"
 PLUGINS_REV = "835adce473e8f059f6ba84660dd07bcb19fb9030"  # feat/cef
 PLUGINS = ["tauri-plugin-opener"]
+WINIT_GIT = "https://github.com/tauri-apps/winit-gtk4"
+WINIT_REV = "3d7c7cd19d3c752f75762ceea535444e63bdf8de"  # master, as in src-tauri/chromium/Cargo.lock
+WINIT_CRATES = ["dpi", "winit", "winit-android", "winit-appkit", "winit-common", "winit-core", "winit-gtk4",
+                "winit-orbital", "winit-uikit", "winit-web", "winit-win32", "winit-x11"]
 CRATES = ["tauri", "tauri-build", "tauri-runtime", "tauri-utils", "tauri-macros", "tauri-codegen", "tauri-plugin"]
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent / "src-tauri"
@@ -41,35 +49,43 @@ LOCK = ROOT / "Cargo.lock"
 CHROMIUM_LOCK = ROOT / "chromium" / "Cargo.lock"
 MARK = "# --- chromium build (scripts/chromium.py) ---"
 TAURI_SRC = ROOT.parent / ".tools" / "tauri-src"
+WINIT_SRC = ROOT.parent / ".tools" / "winit-gtk4-src"
 PATCHES = ROOT / "chromium" / "patches"
 
 
-def git(*args: str, check: bool = True) -> subprocess.CompletedProcess:
-    return subprocess.run(["git", "-C", str(TAURI_SRC), *args], check=check, capture_output=True, text=True)
-
-
-def tauri_source() -> pathlib.Path:
-    """.tools/tauri-src: Tauri at REV with src-tauri/chromium/patches/*.patch applied."""
-    patches = sorted(PATCHES.glob("*.patch"))
-    if not (TAURI_SRC / ".git").exists():
-        TAURI_SRC.mkdir(parents=True, exist_ok=True)
+def checkout(where: pathlib.Path, url: str, rev: str, patches: list, name: str) -> pathlib.Path:
+    """`where`: `url` at `rev` with `patches` applied (left alone when already exactly that)."""
+    git = lambda *a, check=True: subprocess.run(["git", "-C", str(where), *a], check=check, capture_output=True, text=True)
+    if not (where / ".git").exists():
+        where.mkdir(parents=True, exist_ok=True)
         git("init", "-q")
-        git("remote", "add", "origin", GIT)
-    if git("rev-parse", "HEAD", check=False).stdout.strip() != REV:
-        print(f"Fetching Tauri {REV[:9]} into {TAURI_SRC} ...")
-        git("fetch", "-q", "--depth", "1", "origin", REV)
-        git("checkout", "-q", "--force", REV)
+        git("remote", "add", "origin", url)
+    if git("rev-parse", "HEAD", check=False).stdout.strip() != rev:
+        print(f"Fetching {name} {rev[:9]} into {where} ...")
+        git("fetch", "-q", "--depth", "1", "origin", rev)
+        git("checkout", "-q", "--force", rev)
     # Already patched exactly like this? Then leave the files (and Cargo's cache) alone.
-    if patches and all(git("apply", "--check", "-R", str(p), check=False).returncode == 0 for p in patches):
-        return TAURI_SRC
-    git("reset", "-q", "--hard", REV)
+    clean = git("status", "--porcelain", "--untracked-files=no", check=False).stdout.strip() == ""
+    if (patches and all(git("apply", "--check", "-R", str(p), check=False).returncode == 0 for p in patches)) or (not patches and clean):
+        return where
+    git("reset", "-q", "--hard", rev)
     git("clean", "-q", "-fd")
     for p in patches:
         r = git("apply", str(p), check=False)
         if r.returncode != 0:
-            sys.exit(f"Patch {p.name} doesn't apply to Tauri {REV[:9]}:\n{r.stderr}")
-        print(f"Applied {p.name}")
-    return TAURI_SRC
+            sys.exit(f"Patch {p.name} doesn't apply to {name} {rev[:9]}:\n{r.stderr}")
+        print(f"Applied {p.name} to {name}")
+    return where
+
+
+def tauri_source() -> pathlib.Path:
+    """.tools/tauri-src: Tauri at REV with src-tauri/chromium/patches/*.patch applied."""
+    return checkout(TAURI_SRC, GIT, REV, sorted(PATCHES.glob("*.patch")), "Tauri")
+
+
+def winit_source() -> pathlib.Path:
+    """.tools/winit-gtk4-src: winit-gtk4 at WINIT_REV with patches/winit-gtk4/*.patch applied."""
+    return checkout(WINIT_SRC, WINIT_GIT, WINIT_REV, sorted((PATCHES / "winit-gtk4").glob("*.patch")), "winit-gtk4")
 
 
 def backup(p: pathlib.Path) -> pathlib.Path:
@@ -98,10 +114,15 @@ def apply() -> None:
     text = text.replace("[dependencies]\n", "[dependencies]\n" + dep, 1)
     patch = [MARK, "[patch.crates-io]"]
     patch += [f'{c} = {{ path = "../{rel(c)}" }}' for c in CRATES]
-    # As Tauri's own workspace on that branch: one `dpi` for winit-gtk4 and Tauri.
-    patch.append('dpi = { git = "https://github.com/tauri-apps/winit-gtk4", branch = "master" }')
+    # As Tauri's own workspace on that branch: one `dpi` for winit-gtk4 and Tauri (our patched copy).
+    wsrc = winit_source()
+    wrel = lambda crate: (wsrc / crate).relative_to(ROOT.parent).as_posix()
+    patch.append(f'dpi = {{ path = "../{wrel("dpi")}" }}')
     # Released plugins ask for tauri's `wry` feature, which that branch removed.
     patch += [f'{c} = {{ git = "{PLUGINS_GIT}", rev = "{PLUGINS_REV}" }}' for c in PLUGINS]
+    # Every winit-gtk4 crate from the patched checkout (they depend on each other by path).
+    patch.append(f'\n[patch."{WINIT_GIT}"]')
+    patch += [f'{c} = {{ path = "../{wrel(c)}" }}' for c in WINIT_CRATES if (wsrc / c / "Cargo.toml").exists()]
     text = text.rstrip("\n") + "\n\n" + "\n".join(patch) + "\n"
     TOML.write_text(text)
     if CHROMIUM_LOCK.exists():

@@ -1,0 +1,24 @@
+diff --git a/winit-gtk4/src/dnd.rs b/winit-gtk4/src/dnd.rs
+index 65c9907..a858a42 100644
+--- a/winit-gtk4/src/dnd.rs
++++ b/winit-gtk4/src/dnd.rs
+@@ -303,7 +303,18 @@ pub(crate) fn connect_ingoing_drag(
+ 
+ fn paths_from_value(value: &gtk4::glib::Value) -> Option<Vec<PathBuf>> {
+     let file_list = value.get::<gdk::FileList>().ok()?;
+-    let paths: Vec<_> = file_list.files().into_iter().filter_map(|file| file.path()).collect();
++    // Pinboard: keep web addresses too (a link dragged from a browser), as their URI; GTK turns a
++    // dropped text/uri-list into a FileList, and those entries have no local path.
++    let paths: Vec<_> = file_list
++        .files()
++        .into_iter()
++        .filter_map(|file| {
++            file.path().or_else(|| {
++                let uri = file.uri().to_string();
++                (uri.starts_with("https://") || uri.starts_with("http://")).then(|| PathBuf::from(uri))
++            })
++        })
++        .collect();
+ 
+     (!paths.is_empty()).then_some(paths)
+ }

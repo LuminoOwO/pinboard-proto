@@ -213,6 +213,13 @@ Not tested yet (good first jobs on the new PC):
     fallback to opening the parent folder when the file manager can't highlight the item.
     Note: the Chromium (CEF) build most likely has no H.264/AAC (proprietary codecs aren't in default CEF
     builds), so many .mp4 files will show "Can't play this format here" on Linux; WebM/VP9/AV1 play.
+19. Links dragged from a browser (#10): the page handles browser drops itself now (links with their title,
+    pictures, text, into folders). In the Chromium app on Linux, drops from other programs go to Tauri's
+    winit-gtk4 handler, which kept only local file paths; `src-tauri/chromium/patches/winit-gtk4/0001-keep-
+    web-uris-in-drops.patch` keeps http(s) addresses too, and `scripts/chromium.py` now checks out and patches
+    winit-gtk4 in `.tools/winit-gtk4-src` (all its crates via `[patch."https://github.com/tauri-apps/winit-gtk4"]`).
+    Builds fine; a real Firefox → app drag could NOT be verified on the bare Xvfb test display (no drag events
+    arrived at all there, not even for file links), so it needs a check on a real desktop.
 13. ~~All dialogs were invisible~~ (7.css hides `.window[role=dialog]` unless it's the URL `:target`, and
     its selector beat `.pb-dialog`): fixed. Link, File, Folder, Edit, Rename, Delete… dialogs show again.
     If the user's installed 0.1.0 build has no dialogs, that's why.

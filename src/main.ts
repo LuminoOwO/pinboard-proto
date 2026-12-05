@@ -1585,23 +1585,62 @@ onFileDrop(
     if (!S.board) return;
     const at = toWorld(x, y);
     const f = dropFolder(x, y, "");
-    run(() => api.addPaths(S.board!.id, paths, at.x - 120, at.y - 40, f?.id));
+    // Links dragged from a browser come through here too, as web addresses (our winit-gtk4 patch).
+    const urls = paths.filter((p) => /^https?:\/\//i.test(p));
+    const files = paths.filter((p) => !urls.includes(p));
+    grouped(async () => {
+      for (const [i, url] of urls.entries()) {
+        const image = /\.(png|jpe?g|gif|webp|avif|svg|bmp)(\?|#|$)/i.test(url);
+        await run(() => api.addPin(S.board!.id, { kind: image ? "image" : "link", url, x: at.x - 130 + i * 30, y: at.y - 50 + i * 30, parent: f?.id }));
+      }
+      if (files.length) await run(() => api.addPaths(S.board!.id, files, at.x - 120, at.y - 40, f?.id));
+    });
   },
   (on) => ($("drop-hint").hidden = !on),
 );
-// Browsers (and runtimes without native drop events): pictures only.
+// Drops the page sees itself: links, pictures and text dragged from a browser (Firefox gives
+// text/uri-list, text/x-moz-url and text/html), and in a plain browser also picture files.
+// In the desktop app, files dragged from the file manager come through onFileDrop above instead.
 plane.addEventListener("dragover", (e) => e.preventDefault());
 plane.addEventListener("drop", (e) => {
   e.preventDefault();
-  if (inTauri) return;
-  const files = [...(e.dataTransfer?.files ?? [])];
-  if (files.length) addImages(files, toWorld(e.clientX, e.clientY));
-  const url = e.dataTransfer?.getData("text/uri-list");
-  if (!files.length && url) {
-    const at = toWorld(e.clientX, e.clientY);
-    run(() => api.addPin(S.board!.id, { kind: "link", url: url.split("\n")[0], x: at.x - 130, y: at.y - 50 }));
+  const dt = e.dataTransfer;
+  if (!dt || !S.board) return;
+  const at = toWorld(e.clientX, e.clientY);
+  const parent = dropFolder(e.clientX, e.clientY, "")?.id;
+  const files = [...dt.files];
+  if (files.length || dt.types.includes("Files")) {
+    if (!inTauri) addImages(files, at);
+    return;
+  }
+  const d = droppedLink(dt);
+  if (d?.image) run(() => api.addPin(S.board!.id, { kind: "image", url: d.url, title: d.title, x: at.x - 130, y: at.y - 100, parent }));
+  else if (d) run(() => api.addPin(S.board!.id, { kind: "link", url: d.url, title: d.title, x: at.x - 130, y: at.y - 50, parent }));
+  else {
+    const text = dt.getData("text/plain").trim();
+    if (text) run(() => api.addPin(S.board!.id, { kind: "note", text, x: at.x - 110, y: at.y - 60, parent }));
   }
 });
+
+/** The web address (and its title) in a drag from a browser; `image` when a picture was dragged. */
+function droppedLink(dt: DataTransfer): { url: string; title?: string; image: boolean } | null {
+  const web = (u?: string) => (u && /^https?:\/\/\S+$/i.test(u.trim()) ? u.trim() : "");
+  const uriList = dt.getData("text/uri-list").split(/\r?\n/).find((l) => l.trim() && !l.startsWith("#"));
+  const [mozUrl, mozTitle] = dt.getData("text/x-moz-url").split(/\r?\n/);
+  const url = web(uriList) || web(mozUrl) || web(dt.getData("text/plain"));
+  if (!url) return null;
+  let title = mozTitle?.trim() && mozTitle.trim() !== url ? mozTitle.trim() : undefined;
+  let image = /\.(png|jpe?g|gif|webp|avif|svg|bmp)(\?|#|$)/i.test(url);
+  const html = dt.getData("text/html");
+  if (html) {
+    const doc = new DOMParser().parseFromString(html, "text/html");
+    const a = doc.querySelector("a"), img = doc.querySelector("img");
+    if (!title && a?.textContent?.trim()) title = a.textContent.trim().slice(0, 200);
+    if (!title && img?.alt?.trim()) title = img.alt.trim().slice(0, 200);
+    if (img && !a) image = true;
+  }
+  return { url, title, image };
+}
 
 // ---------- boards panel ----------
 let boardsOpen = false;
