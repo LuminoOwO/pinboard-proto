@@ -221,6 +221,19 @@ impl Server {
         let parts: Vec<String> = path.trim_matches('/').split('/').map(percent_decode).collect();
         let parts: Vec<&str> = parts.iter().map(String::as_str).collect();
 
+        // Behind an HTTPS proxy (Cloudflare Tunnel, Caddy, …) that also lets plain http through:
+        // send browsers to https, and refuse anything else, so tokens never travel unencrypted.
+        if Self::header(&req, "X-Forwarded-Proto").is_some_and(|p| p.trim().eq_ignore_ascii_case("http")) {
+            let host = Self::header(&req, "Host").unwrap_or("").trim().to_string();
+            let r = if matches!(method, Method::Get | Method::Head) && !host.is_empty() && !host.contains(['/', '\\', ' ']) {
+                reply(301, Vec::new(), "text/plain").with_header(header("Location", &format!("https://{host}{url}")))
+            } else {
+                error(403, "use https")
+            };
+            let _ = req.respond(r);
+            return;
+        }
+
         if parts.first() != Some(&"api") {
             let r = self.static_file(&path);
             let _ = req.respond(r);

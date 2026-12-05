@@ -168,6 +168,24 @@ mod tests {
     }
 
     #[test]
+    fn plain_http_behind_a_proxy_goes_to_https() {
+        let (_d, addr, token) = start();
+        let send = |extra: &str, method: &str| {
+            let mut s = TcpStream::connect(&addr).unwrap();
+            write!(s, "{method} /api/boards?x=1 HTTP/1.1\r\nHost: pb.example.com\r\n{extra}Content-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+            let mut out = String::new();
+            s.read_to_string(&mut out).unwrap();
+            out
+        };
+        let r = send("X-Forwarded-Proto: http\r\n", "GET");
+        assert!(r.starts_with("HTTP/1.1 301") && r.contains("Location: https://pb.example.com/api/boards?x=1"), "{r}");
+        let r = send(&format!("X-Forwarded-Proto: http\r\nAuthorization: Bearer {token}\r\n"), "POST");
+        assert!(r.starts_with("HTTP/1.1 403"), "{r}");
+        let r = send(&format!("X-Forwarded-Proto: https\r\nAuthorization: Bearer {token}\r\n"), "GET");
+        assert!(r.starts_with("HTTP/1.1 200"), "https through the proxy works: {r}");
+    }
+
+    #[test]
     fn two_devices_sync_through_the_server() {
         let (_d, addr, token) = start();
         let t = Some(token.as_str());
