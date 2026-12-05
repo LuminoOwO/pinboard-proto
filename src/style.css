@@ -188,12 +188,14 @@ html[data-strings="hidden"] #strings, html[data-strings="hidden"] #tags, html[da
 .polaroid figcaption { padding: 6px 2px 9px; text-align: center; font-size: 11.5px; color: #3a3a3a; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 /* folders, folded: an Explorer tile */
-.folder-card { position: relative; height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; padding: 12px 10px 8px; text-align: center; border-radius: 6px; color: var(--card-text);
+.folder-card { position: relative; height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px; padding: 9px 10px 6px; text-align: center; border-radius: 6px; color: var(--card-text);
   background: linear-gradient(rgba(255, 255, 255, 0.92), rgba(225, 238, 252, 0.88)); border: 1px solid #a9c6e6; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.8), var(--paper-shadow); }
 :root[data-theme="dark"] .folder-card { background: linear-gradient(rgba(52, 66, 82, 0.95), rgba(36, 46, 58, 0.95)); border-color: #4a6a8c; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08), var(--paper-shadow); }
-.folder-card .big { width: 58px; height: 48px; }
+/* Icon, name, count and button must fit the fixed 200×120 card; none of them may be squeezed. */
+.folder-card > * { flex-shrink: 0; }
+.folder-card .big { width: 48px; height: 40px; }
 .folder-card .ttl { max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.folder-card .unfold { min-width: 0; min-height: 19px; padding: 0 10px; font-size: 11px; margin-top: 3px; }
+.folder-card .unfold { min-width: 0; min-height: 19px; padding: 0 10px; font-size: 11px; margin-top: 2px; }
 
 /* folders, unfolded: a Windows 7 glass window with the pins on top */
 .pin.k-folder { transform: none; }
