@@ -112,6 +112,14 @@ can reach them like the GitHub connector, without anything running on your compu
 The server must be reachable from the internet over HTTPS on the normal port 443 (claude.ai
 connects from Anthropic's servers, and doesn't accept addresses with another port).
 
+**"Couldn't register with Pinboard's sign-in service"?** Then claude.ai's requests most likely
+never reached Pinboard. Check with `pinboard-server` logs (`podman logs pinboard | grep connector`
+shows every OAuth and `/mcp` request): no `POST /oauth/register` line means something in front
+of it blocked them. Usual suspects behind Cloudflare: a **geoblock** (Anthropic's servers are in
+the US): add `and http.host ne "pinboard.example.com"` to that rule; **Browser Integrity Check**
+or bot rules; AI crawler blocking. Exempting just the Pinboard hostname is safe, every request
+needs a token anyway.
+
 The same sharing rules apply as below: only shared boards, read-only and hidden pins stay
 that way, new pins wait in the From Claude tray. Pictures can only be pinned by their web
 address there (the server never reads files from its own disk for the AI).
